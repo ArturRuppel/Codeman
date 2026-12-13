@@ -12,7 +12,11 @@
 // ============================================================================
 
 /** Auth session cookie TTL — matches autonomous run length (ms) */
-export const AUTH_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+export const AUTH_SESSION_TTL_MS = (() => {
+  // sancho fork: CODEMAN_AUTH_SESSION_TTL_HOURS overrides the 24 h default (1 h to 90 days).
+  const h = Number(process.env.CODEMAN_AUTH_SESSION_TTL_HOURS);
+  return Number.isFinite(h) && h >= 1 && h <= 24 * 90 ? h * 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
+})();
 
 /** Max concurrent auth sessions per server */
 export const MAX_AUTH_SESSIONS = 100;

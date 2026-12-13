@@ -28,6 +28,8 @@
  */
 
 import Fastify, { FastifyInstance } from 'fastify';
+import { persistAuthSessions } from './auth-session-persistence.js';
+import { AUTH_SESSION_TTL_MS } from '../config/auth-config.js';
 import fastifyCompress from '@fastify/compress';
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
@@ -591,6 +593,7 @@ export class WebServer extends EventEmitter {
     removed: (data: { runId: string }) => void;
   } | null = null;
   private tunnelManager: TunnelManager = new TunnelManager();
+  private stopAuthPersistence: (() => void) | null = null;
   private authSessions: StaleExpirationMap<string, import('./ports/auth-port.js').AuthSessionRecord> | null = null;
   private authFailures: StaleExpirationMap<string, number> | null = null;
   private qrAuthFailures: StaleExpirationMap<string, number> | null = null;
@@ -1126,6 +1129,7 @@ export class WebServer extends EventEmitter {
     const authState = registerAuthMiddleware(this.app, this.https, this.basePath);
     if (authState) {
       this.authSessions = authState.authSessions;
+      if (this.authSessions) this.stopAuthPersistence = persistAuthSessions(this.authSessions, AUTH_SESSION_TTL_MS);
       this.authFailures = authState.authFailures;
       this.qrAuthFailures = authState.qrAuthFailures;
       this.hookSecretFailures = authState.hookSecretFailures;
@@ -4923,6 +4927,8 @@ export class WebServer extends EventEmitter {
     this.sessionListenerRefs.clear();
     this.scheduledRuns.clear();
     // Dispose StaleExpirationMaps (stops internal cleanup timers)
+    this.stopAuthPersistence?.();
+    this.stopAuthPersistence = null;
     if (this.authSessions) {
       this.authSessions.dispose();
       this.authSessions = null;
