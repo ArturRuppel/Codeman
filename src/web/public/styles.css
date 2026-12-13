@@ -24388,3 +24388,59 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
 .chat-view-scroll:focus {
   outline: none;
 }
+
+/* ==========================================================================
+   sancho fork: iPad / touch-tablet sizing.
+   iPadOS reports a desktop-width viewport, so Codeman gives it the desktop
+   layout with 20-30px controls. On touch devices wider than a phone, raise the
+   tap targets toward Apple's 44pt guideline. Desktop with a mouse is unchanged.
+   ========================================================================== */
+@media (min-width: 600px) {
+  body.touch-device {
+    --toolbar-height: 56px;
+  }
+  body.touch-device .btn-icon-header,
+  body.touch-device .btn-notif-action,
+  body.touch-device .approvals-close {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  body.touch-device .session-tab {
+    min-height: 40px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  body.touch-device .session-tab .tab-close,
+  body.touch-device .session-tab .tab-gear {
+    min-width: 32px;
+    min-height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+  }
+  body.touch-device .btn-toolbar,
+  body.touch-device .toolbar select {
+    min-height: 44px;
+  }
+  body.touch-device .btn-toolbar.btn-run-gear,
+  body.touch-device .btn-toolbar.btn-stop,
+  body.touch-device #voiceInputBtn {
+    min-width: 44px;
+  }
+  body.touch-device .tab-count-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+  body.touch-device .search-filter-chip,
+  body.touch-device .foreign-open-btn,
+  body.touch-device .foreign-scan-toggle {
+    min-height: 36px;
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  body.touch-device .history-item-expand {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
