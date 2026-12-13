@@ -182,5 +182,8 @@
     "skills",
     "LICENSE",
     "README.md"
-  ]
+  ],
+  "allowScripts": {
+    "node-pty@1.1.0": true
+  }
 }
