@@ -24323,6 +24323,25 @@ body.keyboard-visible .terminal-container .xterm-screen {
   outline-offset: 2px;
 }
 
+/* When the session area is too narrow for the switch to sit beside the
+   centred message column (about 820px + the switch on each side), messages
+   scrolled under it and the switch covered their text. There the conversation
+   starts below a band that holds the switch. */
+/* The chat layer is absolutely placed over the session area, so its width is
+   the area's and never depends on its content: a safe size container. */
+.chat-view {
+  container-type: inline-size;
+  container-name: chat-area;
+}
+
+@container chat-area (max-width: 1159px) {
+  .chat-view-scroll {
+    margin-top: 42px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+}
+
 /* Chat / Terminal switch: top right of the session area, above both views. */
 .chat-view-toggle {
   position: absolute;
@@ -24399,6 +24418,12 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
   body.touch-device {
     --toolbar-height: 56px;
   }
+  /* Full-screen Safari / home-screen app draw the page under the status bar
+     (viewport-fit=cover); the desktop header had no safe-area padding, so its
+     buttons sat behind the clock and battery. mobile.css already does this below 1024px. */
+  body.touch-device .header {
+    padding-top: calc(0.35rem + var(--safe-area-top));
+  }
   body.touch-device .btn-icon-header,
   body.touch-device .btn-notif-action,
   body.touch-device .approvals-close {
@@ -24443,4 +24468,78 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
     min-width: 40px;
     min-height: 40px;
   }
+}
+
+/* Home-screen app (standalone) on iPad: iPadOS draws the window controls
+   (the three-dot pill for close / minimise / full screen) over the top-left
+   corner of the app, and the status bar over the top edge. Keep the header's
+   buttons clear of both. */
+@media (min-width: 600px) and (display-mode: standalone), (min-width: 600px) and (display-mode: fullscreen) {
+  body.touch-device {
+    /* The pill sits about 43-65px from the top of the window: the header's
+       first row is centred on it whether or not iPadOS reports a safe area. */
+    --standalone-top: max(calc(var(--safe-area-top) + 0.35rem), 30px);
+  }
+  body.touch-device .header {
+    padding-top: var(--standalone-top);
+  }
+  /* Only the first row (logo and toolbar) needs to clear the pill; a tab row
+     under it runs the full width. */
+  body.touch-device .header-brand {
+    margin-left: 62px;
+  }
+  /* The wrapped-tabs layout pins the toolbar to the header's top corner. */
+  body.touch-device .header:has(> .session-tabs-host > .session-tabs.tabs-corner) > .header-right {
+    top: var(--standalone-top);
+  }
+}
+
+/* Home-screen app on iPad: the status bar (clock, battery) and the window's
+   three-dot button are drawn over the top of the page. An opaque strip sits
+   under the status bar so nothing shows through it blurred, and every
+   full-screen layer (dialogs such as Settings, viewers, pickers) starts below
+   both, about where the header's first row ends. */
+@media (min-width: 600px) and (display-mode: standalone), (min-width: 600px) and (display-mode: fullscreen) {
+  body.touch-device {
+    --standalone-band: calc(max(var(--safe-area-top), 24px) + 50px);
+  }
+  body.touch-device::before {
+    content: '';
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: max(var(--safe-area-top), 24px);
+    background: var(--bg-dark, #0a0a0a);
+    z-index: 2147483000;
+    pointer-events: none;
+  }
+  body.touch-device :is(.modal, .file-preview-overlay, .folder-grid-overlay, .path-picker-overlay,
+    .path-preview-overlay, .paste-overlay, .offline-overlay, .solo-gone-overlay) {
+    padding-top: var(--standalone-band);
+  }
+}
+
+/* Below 769px the header is fixed (mobile.css) and its height is set, not
+   measured: add the extra top room to it and to the space reserved under it. */
+@media (min-width: 600px) and (max-width: 768px) and (display-mode: standalone), (min-width: 600px) and (max-width: 768px) and (display-mode: fullscreen) {
+  body.touch-device .header {
+    min-height: calc(var(--tablet-header-h) - 0.35rem + var(--standalone-top));
+    max-height: calc(var(--tablet-header-h) - 0.35rem + var(--standalone-top));
+  }
+  body.touch-device .app {
+    padding-top: calc(var(--tablet-header-h) + 6px - 0.35rem + var(--standalone-top));
+  }
+}
+
+/* sancho fork: on a touch tablet window narrower than a full landscape iPad
+   (Split View, Stage Manager, or the home-screen app with the window-control
+   gutter), the CPU/MEM block squeezed the tab strip to nothing and the tabs
+   disappeared. Give the tabs a floor and drop the machine stats there; the
+   plan-usage chip, folder and settings buttons stay. */
+@media (min-width: 600px) and (max-width: 1365px) {
+  body.touch-device #headerSystemStats { display: none !important; }
+}
+@media (min-width: 600px) {
+  body.touch-device .session-tabs-host { min-width: 200px; }
 }

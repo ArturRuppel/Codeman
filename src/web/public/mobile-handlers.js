@@ -160,6 +160,7 @@ const MobileDetection = {
   /** Initialize mobile detection and set up resize listener */
   init() {
     this.updateBodyClass();
+    this._lastDeviceType = this.getDeviceType();
     this.updateAppHeight();
 
     // Update --app-height on viewport resize (orientation, tab bar toggle)
@@ -173,7 +174,17 @@ const MobileDetection = {
     this._resizeHandler = () => {
       clearTimeout(resizeTimeout);
       resizeTimeout = setTimeout(() => {
+        const prevType = this._lastDeviceType ?? this.getDeviceType();
         this.updateBodyClass();
+        // The header's layout (which readouts show, and the usage chip's
+        // one-line or two-line form) is chosen per device type, so a window
+        // resized across 600px or 768px (Split View, Stage Manager, a desktop
+        // window) has to choose again. Previously it kept the boot-time choice,
+        // and a wide one-line chip ran off the right edge of a narrow window.
+        this._lastDeviceType = this.getDeviceType();
+        if (this._lastDeviceType !== prevType && typeof app !== 'undefined') {
+          app.applyHeaderVisibilitySettings?.();
+        }
         this.updateAppHeight();
         // Whether the session sidebar is a docked column or a modal overlay is
         // decided at 1024px, so crossing that width has to re-sync the drawer
