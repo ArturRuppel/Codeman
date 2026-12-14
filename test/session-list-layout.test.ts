@@ -173,8 +173,18 @@ const tabsEl = (win: Window) => win.document.getElementById('sessionTabs')!;
 const toggleBtn = (win: Window) => win.document.getElementById('sidebarToggleBtn')!;
 
 describe('session list layout', () => {
-  it('defaults to the header tab strip when nothing is stored', () => {
+  // sancho fork: desktops and tablets default to the rich sidebar (settings-ui.js getDefaultSettings).
+  it('defaults to the rich sidebar when nothing is stored', () => {
     const { win, app } = boot();
+    expect(app.getSessionListLayout()).toBe('sidebar-rich');
+    app.applySessionListLayout();
+    expect(win.document.documentElement.dataset.sessionList).toBe('sidebar');
+    expect(app.isSessionSidebarActive()).toBe(true);
+    expect(toggleBtn(win).classList.contains('btn-sidebar-toggle--hidden')).toBe(false);
+  });
+
+  it('still shows the header tab strip when it is chosen', () => {
+    const { win, app } = boot({ stored: { sessionListLayout: 'header' } });
     expect(app.getSessionListLayout()).toBe('header');
     app.applySessionListLayout();
     expect(win.document.documentElement.dataset.sessionList).toBe('header');
@@ -331,7 +341,7 @@ describe('session list layout', () => {
   });
 
   it('does nothing on toggle while the header strip is active', () => {
-    const { win, app } = boot();
+    const { win, app } = boot({ stored: { sessionListLayout: 'header' } });
     app.applySessionListLayout();
     app.toggleSessionSidebar();
     expect(win.localStorage.getItem('codeman-sidebar-collapsed')).toBeNull();

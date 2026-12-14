@@ -4518,7 +4518,11 @@ Object.assign(CodemanApp.prototype, {
     // touchscreen laptop too (fine primary pointer: the desktop default stays).
     const coarsePrimaryPointer =
       typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
-    return coarsePrimaryPointer ? { showTileGridButton: false } : {};
+    // sancho fork: sessions are listed in the left sidebar (collapsible, a
+    // drawer below 1024px) rather than in a tab strip across the header. Keep
+    // in step with the pre-paint script in index.html.
+    const forkDefaults = { sessionListLayout: 'sidebar-rich' };
+    return coarsePrimaryPointer ? { ...forkDefaults, showTileGridButton: false } : forkDefaults;
   },
 
   loadAppSettingsFromStorage() {
