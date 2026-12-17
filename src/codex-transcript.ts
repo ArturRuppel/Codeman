@@ -209,6 +209,7 @@ function parseIdentity(head: string): RolloutIdentity {
         session_id?: string;
         cwd?: string;
         thread_source?: string;
+        source?: { subagent?: unknown };
         originator?: string;
         type?: string;
         role?: string;
@@ -226,7 +227,7 @@ function parseIdentity(head: string): RolloutIdentity {
     if (entry.type === 'session_meta' && p) {
       out.threadId ??= p.id || p.session_id;
       out.cwd ??= p.cwd;
-      out.threadSource ??= p.thread_source;
+      out.threadSource ??= p.source?.subagent ? 'subagent' : p.thread_source;
       out.originator ??= p.originator;
     } else if (entry.type === 'turn_context' && p) {
       out.cwd ??= p.cwd;
@@ -293,12 +294,12 @@ async function listRollouts(root: string): Promise<Array<{ path: string; mtimeMs
  * something a person picks back up, and on a real store they outnumber the
  * threads that are.
  */
-export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]> {
+export async function scanCodexSessionsHistory(options?: { workingDir: string; limit: number }): Promise<CodexHistorySession[]> {
   const files = await listRollouts(codexSessionsRoot());
   const out: CodexHistorySession[] = [];
 
   for (const file of files) {
-    if (out.length >= MAX_ROLLOUTS) break;
+    if (out.length >= (options?.limit ?? MAX_ROLLOUTS)) break;
 
     let identity = identityCache.get(file.path);
     if (!identity) {
@@ -308,7 +309,7 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
     if (!identity.threadId || identity.threadSource === 'subagent') continue;
     // A row with no directory has nowhere to resume INTO, and emitting an empty
     // one makes a click post `workingDir: ''`. omp drops such a row; so does this.
-    if (!identity.cwd) continue;
+    if (!identity.cwd || (options && identity.cwd !== options.workingDir)) continue;
 
     const lastPrompt =
       out.length < MAX_TAIL_READS ? parseLastPrompt(await readTail(file.path, file.size, TAIL_BYTES)) : undefined;
@@ -325,6 +326,23 @@ export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]>
   }
 
   return out;
+}
+
+/** An explicit native ID and exact workspace are necessary to read a saved chat.
+ * Never use live pane timing/cwd heuristics to resolve a historical selection. */
+export async function findSavedCodexRollout(workingDir: string, conversationId: string): Promise<string | null> {
+  const id = conversationId.toLowerCase();
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return null;
+  let path: string | null = null;
+  for (const file of await listRollouts(codexSessionsRoot())) {
+    if (!file.path.toLowerCase().endsWith('-' + id + '.jsonl')) continue;
+    // Confirm with the on-disk header, not a filename or cache alone.
+    const identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+    if (identity.cwd !== workingDir || identity.threadId?.toLowerCase() !== id || identity.threadSource === 'subagent') continue;
+    if (path !== null) return null;
+    path = file.path;
+  }
+  return path;
 }
 
 /**

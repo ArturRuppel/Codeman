@@ -416,9 +416,10 @@ describe('chat view module', () => {
     }
   });
 
-  it.each(['opencode', 'antigravity'])('opens %s saved history without writing to the live pane', async (mode) => {
+  it.each(['claude', 'codex', 'opencode', 'antigravity'])('opens %s saved history without writing to the live pane', async (mode) => {
     const { dom, win, app } = loadModule();
-    win.__codemanChatPreviewModes = [mode];
+    win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
+    win.__codemanChatViewModes = ['claude', 'codex'];
     app.sessions.get('s4')!.mode = mode;
     app.activeSessionId = 's4';
     const id = mode === 'opencode' ? 'ses_test' : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -440,6 +441,7 @@ describe('chat view module', () => {
       expect(app._chatView.thread.textContent).toContain('saved prompt');
       expect(app._chatView.thread.querySelector('details')).not.toBeNull();
       expect(app._chatView.root.querySelector('form')?.hidden).toBe(true);
+      expect(app._chatView.root.querySelector<HTMLParagraphElement>('.chat-view-preview-notice')?.hidden).toBe(false);
       app._chatView.input.value = 'do not send';
       await app._chatViewSend();
       expect(app._api).not.toHaveBeenCalled();

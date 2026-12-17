@@ -823,7 +823,10 @@ Object.assign(CodemanApp.prototype, {
     this._chatViewSyncDialog(id);
     this._chatViewRenderStatus();
     this._chatViewSyncComposer();
-    if (view.savedId) view.previewNotice.textContent = this._chatViewT('Saved conversation (read-only). Return to live chat to send messages.');
+    if (view.savedId) {
+      view.previewNotice.hidden = false;
+      view.previewNotice.textContent = this._chatViewT('Saved conversation (read-only). Return to live chat to send messages.');
+    }
     if (previousId !== id || !wasShowing) this._chatViewReload({ immediate: true });
     this._chatViewSyncPolling(view, preview || window.__codemanChatLocalOnlyModes?.includes(this.sessions.get(id)?.mode));
     // A terminal that already has focus fires no new focusin, so hardware-keyboard input would
@@ -1148,6 +1151,7 @@ Object.assign(CodemanApp.prototype, {
       view.dialog.hidden = true;
       this._chatViewRenderStatus();
       view.historyBtn.textContent = this._chatViewT('Back to live chat');
+      view.previewNotice.hidden = false;
       view.previewNotice.textContent = this._chatViewT('Saved conversation (read-only). Return to live chat to send messages.');
       view.historyTools = Array.isArray(data.tools) ? data.tools : [];
       view.toolsBtn.hidden = view.historyTools.length === 0;
@@ -1623,7 +1627,7 @@ Object.assign(CodemanApp.prototype, {
   /** Interrupt the running turn: Esc, the key Claude stops on. */
   _chatViewStop() {
     const sessionId = this._chatView?.sessionId;
-    if (!sessionId) return;
+    if (!sessionId || !this._chatViewCanCompose(sessionId)) return;
     this._sendInputAsync(sessionId, '\x1b');
     if (this._shouldFocusTerminalForTabSwitch?.() ?? true) this._chatView.input.focus({ preventScroll: true });
   },
@@ -1635,7 +1639,7 @@ Object.assign(CodemanApp.prototype, {
    */
   _chatViewInsertText(text) {
     const view = this._chatView;
-    if (!view || !view.sessionId || !text) return;
+    if (!view || !view.sessionId || !text || !this._chatViewCanCompose(view.sessionId)) return;
     const current = view.input.value;
     const sep = current && !/\s$/.test(current) ? ' ' : '';
     view.input.value = `${current}${sep}${text}`;
@@ -1650,7 +1654,7 @@ Object.assign(CodemanApp.prototype, {
    * began, and put their paths in its message box.
    */
   async _chatViewAttach(files, sessionId) {
-    if (this._chatViewIsPreview(sessionId)) return;
+    if (this._chatViewIsPreview(sessionId) || !this._chatViewCanCompose(sessionId)) return;
     if (!sessionId || !files?.length || typeof this._admitPromptAttachments !== 'function') return;
     const media = this._admitPromptAttachments(files);
     if (media.length > 0) await this._chatViewUpload(media, sessionId);

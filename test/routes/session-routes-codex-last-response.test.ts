@@ -188,6 +188,31 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     expect(details.json().data.tool).toBeNull();
   });
 
+  it('lists and opens explicitly selected saved Codex chats in the same workspace', async () => {
+    writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
+      { type: 'session_meta', payload: { id: UUID_A, cwd: workdir } },
+      eventUserMsg('saved question'),
+      { type: 'response_item', payload: { type: 'function_call', name: 'read', call_id: 'call_saved', arguments: '{"file":"notes"}' } },
+      assistantMsg('saved answer'),
+    ], BASE_MTIME);
+    writeRollout('rollout-fixture-' + UUID_B + '.jsonl', [
+      { type: 'session_meta', payload: { id: UUID_B, cwd: workdir + '-other' } },
+      assistantMsg('not same workspace'),
+    ], BASE_MTIME);
+    writeRollout('rollout-fixture-' + UUID_C + '.jsonl', [
+      { type: 'session_meta', payload: { id: UUID_C, cwd: workdir, source: { subagent: {} } } },
+      assistantMsg('not a main chat'),
+    ], BASE_MTIME + 100);
+    const url = '/api/sessions/' + session.id + '/saved-agent-history';
+    const list = await harness.app.inject({ method: 'GET', url });
+    expect(list.json().data.conversations.map((c: { id: string }) => c.id)).toEqual([UUID_A]);
+    const view = await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + UUID_A });
+    expect(view.json().data.messages.map((m: { text: string }) => m.text)).toEqual(['saved question', 'saved answer']);
+    expect(view.json().data.tools).toEqual([{ id: 'call_saved', name: 'read', at: 1, status: 'pending' }]);
+    expect((await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + UUID_B })).statusCode).toBe(404);
+    expect((await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + UUID_C })).statusCode).toBe(404);
+  });
+
   // ── Locator: originator vs cwd fallback ─────────────────────────────────
 
   it('originator match beats the cwd+mtime fallback when two panes share a dir', async () => {

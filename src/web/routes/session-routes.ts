@@ -220,7 +220,7 @@ import { describeUnknownPath, probePathKind, type PathProbeOptions } from '../..
 import { claudeProjectsDir } from '../../utils/claude-transcript.js';
 import { findLatestOmpSessionId } from '../../utils/omp-session-resolver.js';
 import { scanOmpSessionsHistory } from '../../omp-transcript.js';
-import { scanCodexSessionsHistory, codexThreadBySessionId } from '../../codex-transcript.js';
+import { scanCodexSessionsHistory, codexThreadBySessionId, findSavedCodexRollout } from '../../codex-transcript.js';
 import {
   transcriptNeedsScreenCapture,
   parseChatPanePreview,
@@ -3332,7 +3332,57 @@ export function registerSessionRoutes(
     // These stores belong to the account running Codeman, not a Codeman
     // multi-user tenant. Never infer ownership from a shared directory.
     return !isMultiUserMode() && !session.isAdopted && !session.remote && !session.docker &&
-      (session.mode === 'opencode' || session.mode === 'antigravity');
+      ['claude', 'codex', 'opencode', 'antigravity'].includes(session.mode);
+  }
+
+  function validHistorySelection(mode: string, id: string) {
+    if (mode === 'claude') return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
+    return validSavedConversationId(mode === 'opencode' ? 'opencode' : 'antigravity', id);
+  }
+
+  async function getSavedClaudeHistory(session: Session, conversationId?: string, toolId?: string) {
+    const dirs = await claudeConversationDirs(session);
+    if (!dirs) return conversationId ? null : { conversations: [] };
+    const projectKey = claudeProjectDirName(session.workingDir);
+    const dir = join(dirs.projectsDir, projectKey);
+    // Ignore aliases/renamed projects until the transcript's literal workspace
+    // can be verified; encoded project keys can collide for distinct paths.
+    const headBuf = Buffer.alloc(131072);
+    if (!(await fs.lstat(dir).catch(() => null))?.isDirectory()) return conversationId ? null : { conversations: [] };
+    if (!conversationId) {
+      const rows = await scanProjectDir(dir, projectKey, Buffer.alloc(16384), headBuf, true);
+      return {
+        conversations: rows.filter((row) => row.workingDirExact && row.workingDir === session.workingDir)
+          .sort((a, b) => b.lastModified.localeCompare(a.lastModified)).slice(0, 100)
+          .map((row) => ({ id: row.sessionId, title: (row.firstPrompt || row.lastPrompt || '').slice(0, 100), updated: row.lastModified })),
+      };
+    }
+    const path = join(dir, conversationId + '.jsonl');
+    const info = await fs.lstat(path).catch(() => null);
+    if (!info?.isFile()) return null;
+    const head = await readFileHead(path, headBuf);
+    if (head) {
+      const cwd = extractTranscriptGitInfo(head).cwd;
+      const entrypoint = extractTranscriptEntrypoint(head);
+      if (cwd !== session.workingDir || (entrypoint && isAutomatedEntrypoint(entrypoint))) return null;
+    } else {
+      return null;
+    }
+    const result = await claudeTranscripts.read(path);
+    return chatHistoryResult(result.messages, result.tools ?? [], toolId);
+  }
+
+  async function getSavedCodexHistory(session: Session, conversationId?: string, toolId?: string) {
+    if (!conversationId) {
+      const rows = await scanCodexSessionsHistory({ workingDir: session.workingDir, limit: 100 });
+      return { conversations: rows.map((row) => ({
+        id: row.sessionId, title: (row.firstPrompt || row.lastPrompt || '').slice(0, 100), updated: row.lastModified,
+      })) };
+    }
+    const path = await findSavedCodexRollout(session.workingDir, conversationId);
+    if (!path) return null;
+    const result = await readCodexChatHistory(path);
+    return chatHistoryResult(result.messages, result.tools, toolId);
   }
 
   let savedHistoryWorkers = 0;
@@ -3370,18 +3420,22 @@ export function registerSessionRoutes(
     const session = findSessionOrFail(ctx, id, req);
     if (!supportsSavedAgentHistory(session)) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
     const query = req.query as { conversationId?: string; toolId?: string };
-    const mode = session.mode as SavedAgentRequest['mode'];
-    if ((query.conversationId !== undefined && (typeof query.conversationId !== 'string' || !validSavedConversationId(mode, query.conversationId))) ||
+    const mode = session.mode;
+    if ((query.conversationId !== undefined && (typeof query.conversationId !== 'string' || !validHistorySelection(mode, query.conversationId))) ||
       (query.toolId !== undefined && (!query.conversationId || typeof query.toolId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(query.toolId)))) {
       return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
     }
     try {
-      const result = await getSavedAgentHistory({
-        mode,
-        workingDir: session.workingDir,
-        conversationId: query.conversationId,
-        toolId: query.toolId,
-      });
+      const result = mode === 'claude'
+        ? await getSavedClaudeHistory(session, query.conversationId, query.toolId)
+        : mode === 'codex'
+          ? await getSavedCodexHistory(session, query.conversationId, query.toolId)
+          : await getSavedAgentHistory({
+              mode: mode as SavedAgentRequest['mode'],
+              workingDir: session.workingDir,
+              conversationId: query.conversationId,
+              toolId: query.toolId,
+            });
       if (!result) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Saved conversation not found in this workspace.'));
       return result;
     } catch {
@@ -3405,7 +3459,10 @@ export function registerSessionRoutes(
       const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
       return { text: getLastTranscriptResponse(messages), timestamp: '', messages, ...(supportsSavedAgentHistory(session) && { savedHistory: true }) };
     }
-    return lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);
+    const result = await lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);
+    return context === 'chat-history' && query.toolId === undefined && supportsSavedAgentHistory(session)
+      ? { ...result, savedHistory: true }
+      : result;
   });
 
   function isCodexInjectedContext(text: string): boolean {
@@ -5637,7 +5694,8 @@ export function registerSessionRoutes(
     projPath: string,
     projDir: string,
     smallHeadBuf: Buffer,
-    headBuf: Buffer
+    headBuf: Buffer,
+    regularFilesOnly = false
   ): Promise<HistorySession[]> {
     const out: HistorySession[] = [];
     const stat = await fs.stat(projPath).catch(() => null);
@@ -5653,9 +5711,9 @@ export function registerSessionRoutes(
       if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(sessionId)) continue;
 
       const filePath = join(projPath, entry);
-      const fileStat = await fs.stat(filePath).catch(() => null);
-      if (!fileStat) continue;
-      if (fileStat.size < 4000) continue;
+      const fileStat = await (regularFilesOnly ? fs.lstat(filePath) : fs.stat(filePath)).catch(() => null);
+      if (!fileStat || (regularFilesOnly && !fileStat.isFile())) continue;
+      if (fileStat.size < (regularFilesOnly ? 1 : 4000)) continue;
 
       const hasConversation = (text: string) =>
         text.includes('"type":"user"') || text.includes('"type":"assistant"') || text.includes('"type":"summary"');

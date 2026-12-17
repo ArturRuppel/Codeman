@@ -119,6 +119,29 @@ describe('GET /api/sessions/:id/last-response (claude)', () => {
     expect(old.json().data.tools).toBeUndefined();
   });
 
+  it('lists and reads only saved Claude chats recorded in the pane workspace', async () => {
+    const session = harness.ctx._session;
+    session.mode = 'claude';
+    session.workingDir = '/workspace';
+    const good = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const wrong = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    writeTranscript(good, [
+      userEntry('saved question', { cwd: '/workspace', entrypoint: 'cli' }),
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool_read', name: 'Read', input: { file_path: 'notes.md' } }] } },
+      assistantEntry('saved answer', '2026-07-21T00:00:02Z'),
+    ]);
+    writeTranscript(wrong, [userEntry('wrong workspace', { cwd: '/different' })]);
+    const url = '/api/sessions/' + session.id + '/saved-agent-history';
+    const list = await harness.app.inject({ method: 'GET', url });
+    expect(list.json().data.conversations.map((c: { id: string }) => c.id)).toEqual([good]);
+    const saved = await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + good });
+    expect(saved.json().data.messages.map((m: { text: string }) => m.text)).toEqual(['saved question', 'saved answer']);
+    expect(saved.json().data.tools).toEqual([{ id: 'tool_read', name: 'Read', at: 1, status: 'pending' }]);
+    const detail = await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + good + '&toolId=tool_read' });
+    expect(detail.json().data.tool.input).toContain('notes.md');
+    expect((await harness.app.inject({ method: 'GET', url: url + '?conversationId=' + wrong })).statusCode).toBe(404);
+  });
+
   function writeTranscript(sessionId: string, entries: unknown[]): void {
     const projectDir = join(testHome, '.claude', 'projects', '-workspace');
     mkdirSync(projectDir, { recursive: true });
