@@ -567,7 +567,7 @@ export interface CliCapabilities {
    * rather than the stock decoder. It exists because the pane segmenter served dsh's
    * ASCII-art splash as the worker's first answer.
    */
-  transcript: 'claude-jsonl' | 'codex-rollout' | 'deepseek-zstd' | 'omp-jsonl' | 'none';
+  transcript: 'claude-jsonl' | 'codex-rollout' | 'deepseek-zstd' | 'omp-jsonl' | 'opencode-sqlite' | 'none';
   /**
    * What the server strips from this CLI's output stream before the browser sees it.
    * The value encodes three independent choices (predicates in session.ts):
@@ -679,6 +679,16 @@ export interface CliCapabilities {
    * (`jcode server stop`). Absent = every descendant is killed, as for every other CLI.
    */
   sharedDaemon?: boolean;
+  /**
+   * The CLI's chat view is a live preview of the visible pane behind a guarded pane
+   * composer, not a rendered conversation read from a transcript. The server injects
+   * exactly these ids as `window.__codemanChatPreviewModes` (server.ts), and the chat
+   * view treats any of them the same way, so no frontend code names a CLI id.
+   *
+   * Optional: absent means a transcript-reading chat where the reader exists, and no
+   * chat eligibility at all where it does not.
+   */
+  chatPreview?: boolean;
   keyboardAccessory: 'agent' | 'shell';
   /** Multi-user: this CLI is a raw shell, so its commands need the privileged gate. */
   privilegedCommandGate: boolean;

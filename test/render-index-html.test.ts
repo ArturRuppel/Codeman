@@ -267,9 +267,9 @@ describe('WebServer.renderIndexHtml', () => {
     for (const solo of [undefined, 'sess-123']) {
       const { server } = makeServer();
       const html = await render(server, solo);
-      const match = html.match(/window\.__codemanChatViewModes=(\[[^<]*\]);/);
+      const match = html.match(/window\.__codemanChatViewModes=(\[[^\]]*\]);/);
       expect(match).not.toBeNull();
-      expect(JSON.parse(match![1])).toEqual(['claude']);
+      expect(JSON.parse(match![1])).toEqual(['claude', 'opencode', 'codex']);
     }
   });
 

@@ -307,10 +307,10 @@ describe('chat view module', () => {
     }
   });
 
-  it.each(['opencode', 'antigravity'])('keeps the %s pane preview read-only', async (mode) => {
+  it('keeps the antigravity pane preview read-only', async (mode) => {
     const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Visible reply' }]] });
-    win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
-    app.sessions.get('s4')!.mode = mode;
+    win.__codemanChatPreviewModes = ['antigravity'];
+    app.sessions.get('s4')!.mode = 'antigravity';
     app.sessions.get('s4')!.remote = { hostId: 'remote' };
     app.activeSessionId = 's4';
     app.onChatViewActiveSession('s4');
@@ -326,6 +326,44 @@ describe('chat view module', () => {
       expect(app._chatView.toggle.hidden).toBe(false);
       app._chatView.toggle.querySelector<HTMLButtonElement>('[data-mode=terminal]')!.click();
       expect(app._chatView.root.hidden).toBe(true);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('is not eligible for a remote opencode session (localOnly transcript)', () => {
+    const { win, app } = loadModule();
+    win.__codemanChatViewModes = ['claude', 'codex', 'opencode'];
+    win.__codemanChatLocalOnlyModes = ['codex', 'opencode'];
+    app.sessions.get('s4')!.mode = 'opencode';
+    app.sessions.get('s4')!.remote = { hostId: 'remote' };
+    expect(app.chatViewEligible('s4')).toBe(false);
+  });
+
+  it('draws structured opencode history and sends through the normal input route', async () => {
+    const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Ready to help.' }]] });
+    win.__codemanChatViewModes = ['claude', 'codex', 'opencode'];
+    win.__codemanChatLocalOnlyModes = ['codex', 'opencode'];
+    app.sessions.get('s4')!.mode = 'opencode';
+    app.activeSessionId = 's4';
+    app.onChatViewActiveSession('s4');
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/last-response?context=chat-history');
+      expect(app._chatView.thread.textContent).toContain('Ready to help.');
+      // Full composer: attach visible, no paneChat, no stop button on an idle session.
+      expect(app._chatView.root.querySelector<HTMLFormElement>('form')!.hidden).toBe(false);
+      expect(app._chatView.attachBtn.hidden).toBe(false);
+      app._chatView.input.value = 'Show me the diff';
+      await app._chatViewSend();
+      expect(app._api).toHaveBeenCalledWith(
+        '/api/sessions/s4/input',
+        expect.objectContaining({
+          body: expect.objectContaining({ input: 'Show me the diff\r', useMux: true }),
+        })
+      );
+      expect(app._api.mock.calls[0][1].body).not.toHaveProperty('paneChat');
     } finally {
       dom.window.close();
     }
@@ -359,10 +397,10 @@ describe('chat view module', () => {
     }
   });
 
-  it.each(['opencode', 'antigravity'])('can send a short prompt from local %s', async (mode) => {
+  it('can send a short prompt from local antigravity through the guarded pane composer', async () => {
     const { dom, win, app } = loadModule();
-    win.__codemanChatPreviewModes = [mode];
-    app.sessions.get('s4')!.mode = mode;
+    win.__codemanChatPreviewModes = ['antigravity'];
+    app.sessions.get('s4')!.mode = 'antigravity';
     app.activeSessionId = 's4';
     app.onChatViewActiveSession('s4');
     app.setChatViewMode('s4', 'chat');
@@ -375,7 +413,7 @@ describe('chat view module', () => {
       expect(app._api).toHaveBeenCalledWith(
         '/api/sessions/s4/input',
         expect.objectContaining({
-          body: expect.objectContaining({ paneChat: mode, input: 'Hello agent\r' }),
+          body: expect.objectContaining({ paneChat: 'antigravity', input: 'Hello agent\r' }),
         })
       );
     } finally {
@@ -438,8 +476,8 @@ describe('chat view module', () => {
 
   it.each(['claude', 'codex', 'opencode', 'antigravity'])('opens %s saved history without writing to the live pane', async (mode) => {
     const { dom, win, app } = loadModule();
-    win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
-    win.__codemanChatViewModes = ['claude', 'codex'];
+    win.__codemanChatPreviewModes = ['antigravity'];
+    win.__codemanChatViewModes = ['claude', 'codex', 'opencode'];
     app.sessions.get('s4')!.mode = mode;
     app.activeSessionId = 's4';
     const id = mode === 'opencode' ? 'ses_test' : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -510,8 +548,8 @@ describe('chat view module', () => {
     'starts %s through the normal terminal session API without sending conversation text',
     async (mode) => {
       const { dom, win, app } = loadModule();
-      win.__codemanChatViewModes = ['claude', 'codex'];
-      win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
+      win.__codemanChatViewModes = ['claude', 'codex', 'opencode'];
+      win.__codemanChatPreviewModes = ['antigravity'];
       app.sessions.get('s1')!.workingDir = '/work/project';
       const ready = { id: 'fresh', mode, pid: 321, workingDir: '/work/project' };
       const ensure = vi.fn(async () => { app.sessions.set('fresh', ready); });

@@ -3206,6 +3206,37 @@ export function registerSessionRoutes(
       }
     }
 
+    // OpenCode keeps every conversation in one SQLite store on the account that runs
+    // it (agent-saved-history.ts), so the chat view reads its live pane structurally
+    // like the saved chats: the store names each conversation's directory, and the
+    // pane's current one is the most recently updated session in the working directory.
+    // The store belongs to the account running Codeman, so a multi-user tenant, an
+    // adopted session, and panes whose CLI writes its store on another host (remote,
+    // Docker) stay on the pane segmenter below.
+    if (chatHistory && getCli(session.mode)?.capabilities.transcript === 'opencode-sqlite') {
+      if (session.isAdopted || session.remote || session.docker || isMultiUserMode()) {
+        return toolId !== undefined ? { text: '', tool: null } : { text: '', timestamp: '', messages: [] };
+      }
+      try {
+        const parsed = (await getSavedAgentHistory({
+          mode: 'opencode',
+          workingDir: session.workingDir,
+          toolId,
+          live: true,
+        })) as { messages?: unknown[]; tools?: ChatToolCall[]; tool?: ChatToolCall | null } | null;
+        if (toolId !== undefined) {
+          return { text: '', tool: parsed?.tool ?? null };
+        }
+        if (parsed && Array.isArray(parsed.messages)) {
+          return chatHistoryResult(parsed.messages, parsed.tools ?? [], toolId);
+        }
+      } catch {
+        // The store is busy, corrupt or unreadable. Answer without messages, which the
+        // chat view already tolerates (it keeps what it has drawn), never an error.
+      }
+      return toolId !== undefined ? { text: '', tool: null } : { text: '', timestamp: '' };
+    }
+
     // OpenCode / Gemini / Antigravity / Pi render their own TUIs and write no
     // Claude transcript, so the scan below finds nothing and the response viewer
     // renders permanently empty for them. Segment the terminal buffer instead —

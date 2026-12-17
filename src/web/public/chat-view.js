@@ -6,8 +6,8 @@
  * it covers the terminal (which stays mounted, attached and sized, so the PTY is never resized
  * by a view switch) and draws the conversation from the session's transcript.
  *
- * - Supported modes come from the server. Claude and Codex render structured messages;
- *   OpenCode and Antigravity show a live preview of the visible pane.
+ * - Supported modes come from the server. Claude, Codex and OpenCode render structured
+ *   messages; Antigravity shows a live preview of the visible pane.
  *   Adopted sessions and phones remain terminal-only.
  * - Which view a session shows: the per-device choice remembered for that session
  *   (`codeman:chatViewModes` in localStorage), else the per-device setting `chatViewDefault`
@@ -123,7 +123,10 @@ Object.assign(CodemanApp.prototype, {
   _chatViewPaneComposerMode(sessionId) {
     const session = this.sessions?.get(sessionId);
     if (!session || session.remote || session.docker || session.adopt) return null;
-    return session.mode === 'opencode' || session.mode === 'antigravity' ? session.mode : null;
+    // Only the preview modes (the server's list, a registry capability) type through
+    // the guarded pane composer; a mode with a real transcript reader follows the
+    // codex path.
+    return this._chatViewIsPreview(sessionId) ? session.mode : null;
   },
 
   _chatViewCanCompose(sessionId) {

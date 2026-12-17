@@ -2198,13 +2198,13 @@ export class WebServer extends EventEmitter {
     // promise complete history or safely submit into every state of the agent's TUI.
     const chatClis = listClis();
     const chatViewClis = chatClis
-      .filter((entry) => ['claude-jsonl', 'codex-rollout'].includes(entry.capabilities.transcript))
+      .filter((entry) => ['claude-jsonl', 'codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
       .map((entry) => entry.id);
-    const chatPreviewClis = chatClis
-      .filter((entry) => entry.id === 'opencode' || entry.id === 'antigravity')
-      .map((entry) => entry.id);
+    // The preview fallback is a capability, not an id: a CLI whose chat mirrors the pane
+    // behind a guarded composer (the registry's chatPreview) instead of reading a transcript.
+    const chatPreviewClis = chatClis.filter((entry) => entry.capabilities.chatPreview === true).map((entry) => entry.id);
     const chatLocalOnlyClis = chatClis
-      .filter((entry) => entry.capabilities.transcript === 'codex-rollout')
+      .filter((entry) => ['codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
       .map((entry) => entry.id);
     html = html.replace(
       '</head>',

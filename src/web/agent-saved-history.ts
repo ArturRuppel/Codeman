@@ -11,6 +11,13 @@ export interface SavedAgentRequest {
   workingDir: string;
   conversationId?: string;
   toolId?: string;
+  /**
+   * Live-pane read: no conversationId, so resolve the conversation the pane is on from
+   * the store itself. Only the opencode chat view sends this; its store names each
+   * conversation's directory, so the pane's current one is the most recently updated
+   * session in the working directory.
+   */
+  live?: true;
 }
 export interface SavedMessage {
   role: 'user' | 'assistant';
@@ -189,29 +196,39 @@ export async function readSavedAgentHistory(query: SavedAgentRequest, home = hom
   const dbPath = mode === 'opencode'
     ? join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode', 'opencode.db')
     : join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db');
-  if (!existsSync(dbPath)) return conversationId ? null : { conversations: [] };
+  if (!existsSync(dbPath)) {
+    // A live pane whose store is not there yet has simply said nothing.
+    return query.live === true ? { messages: [], tools: [] } : conversationId ? null : { conversations: [] };
+  }
   const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
   try {
     const entries = mode === 'opencode'
       ? db.prepare('SELECT id, title, time_updated AS updated FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 100')
       : db.prepare("SELECT conversation_id AS id, title, last_modified_time AS updated FROM conversation_summaries WHERE coalesce(parent_conversation_id,'') = '' AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) WHERE value = ?) ORDER BY last_modified_time DESC LIMIT 100");
     const location = mode === 'opencode' ? dir : pathToFileURL(dir).href;
-    if (!conversationId) {
-      return { conversations: (entries.all(location) as unknown as SavedRow[]).filter((r) => validSavedConversationId(mode, r.id)) };
+    let selectedId = conversationId;
+    if (!selectedId) {
+      if (query.live !== true) {
+        return { conversations: (entries.all(location) as unknown as SavedRow[]).filter((r) => validSavedConversationId(mode, r.id)) };
+      }
+      const row = db.prepare('SELECT id FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 1').get(dir) as { id?: unknown } | undefined;
+      const liveId = typeof row?.id === 'string' ? row.id : '';
+      if (!liveId || !validSavedConversationId(mode, liveId)) return { messages: [], tools: [] };
+      selectedId = liveId;
     }
     if (mode === 'opencode') {
-      const row = db.prepare('SELECT 1 FROM session WHERE id = ? AND directory = ? AND parent_id IS NULL').get(conversationId, dir);
+      const row = db.prepare('SELECT 1 FROM session WHERE id = ? AND directory = ? AND parent_id IS NULL').get(selectedId, dir);
       if (!row) return null;
       const parts = db.prepare(
         'SELECT json_extract(m.data, \'$.role\') AS role, m.id AS messageId, p.id AS partId, p.data AS payload ' +
           'FROM message m JOIN part p ON p.message_id = m.id AND p.session_id = m.session_id WHERE m.session_id = ? ' +
           'AND length(p.data) <= 16777216 ORDER BY m.time_created, m.id, p.time_created, p.id',
       );
-      return savedResult(normalizeOpenCodeHistory(parts.iterate(conversationId) as unknown as Iterable<OpenCodePartRow>), toolId);
+      return savedResult(normalizeOpenCodeHistory(parts.iterate(selectedId) as unknown as Iterable<OpenCodePartRow>), toolId);
     }
-    const row = db.prepare("SELECT 1 FROM conversation_summaries WHERE conversation_id = ? AND coalesce(parent_conversation_id,'') = '' AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) WHERE value = ?)").get(conversationId, location);
+    const row = db.prepare("SELECT 1 FROM conversation_summaries WHERE conversation_id = ? AND coalesce(parent_conversation_id,'') = '' AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) WHERE value = ?)").get(selectedId, location);
     if (!row) return null;
-    const file = join(home, '.gemini', 'antigravity-cli', 'conversations', conversationId + '.db');
+    const file = join(home, '.gemini', 'antigravity-cli', 'conversations', selectedId + '.db');
     if (!existsSync(file)) return null;
     const native = new DatabaseSync(file, { readOnly: true, timeout: 500 });
     try {

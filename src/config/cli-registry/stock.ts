@@ -553,6 +553,10 @@ const OPENCODE: CliEntry = {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
     altScreen: 'strip-mux-and-mouse',
+    // OpenCode keeps every conversation in one SQLite store on the account that runs
+    // it (`$XDG_DATA_HOME`/`~/.local/share`/opencode/opencode.db), which the chat view
+    // reads structurally (agent-saved-history.ts) instead of previewing the pane.
+    transcript: 'opencode-sqlite',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' }, predictProfile: undefined },
     // Pages its own transcript on PageUp/PageDown (`messages_page_up/down`) and ignores
     // SGR wheel reports, and its TUI runs on the alternate screen (1.18.31: tmux
@@ -1115,6 +1119,9 @@ const ANTIGRAVITY: CliEntry = {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
     altScreen: 'strip-mux-only',
+    // The chat view previews this CLI's pane behind a guarded pane composer: agy keeps
+    // no transcript Codeman can read, so the conversation comes off the screen.
+    chatPreview: true,
     echo: { policy: 'buffer', anchor: { kind: 'cursor' } },
     // Measured on a live `agy` 1.3.3 pane (capture-pane every second through a prose turn
     // and a shell-call turn, plus the raw PTY stream, 2026-10-11). A running turn animates

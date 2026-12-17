@@ -330,7 +330,7 @@ const capabilitiesSchema = z
     external: z.boolean(),
     requiresMux: z.boolean(),
     hooks: z.enum(['none', 'always', 'supervised']),
-    transcript: z.enum(['claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'omp-jsonl', 'none']),
+    transcript: z.enum(['claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'omp-jsonl', 'opencode-sqlite', 'none']),
     altScreen: z.enum(['strip-full', 'strip-mux-only', 'strip-mux-and-mouse', 'preserve']),
     echo: echoSchema,
     wheelForward: z
@@ -345,6 +345,9 @@ const capabilitiesSchema = z
     keyboardHold: z.literal('inline').optional(),
     // Spare the CLI's own detached daemon (another process group) when a pane is killed.
     sharedDaemon: z.boolean().optional(),
+    // The chat view previews the pane (guarded composer) instead of reading a transcript.
+    // Optional: absent means transcript chat or none, the safe default.
+    chatPreview: z.boolean().optional(),
     keyboardAccessory: z.enum(['agent', 'shell']),
     privilegedCommandGate: z.boolean(),
     startMode: z.enum(['interactive', 'shell']),
