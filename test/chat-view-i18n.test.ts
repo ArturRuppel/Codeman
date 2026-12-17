@@ -93,8 +93,8 @@ describe('the chat view in zh-CN', () => {
     expect(api.t('Show the Chat / Terminal switch')).toBe('显示聊天 / 终端开关');
     expect(
       api.t(
-        'Show the Chat / Terminal switch at the top right of a Claude session. Alt+Shift+C switches views without it. Not on phones.'
+        'Show the Chat / Terminal switch in supported terminals. The switch is always visible in Chat. Not on phones.'
       )
-    ).toBe('在 Claude 会话右上角显示聊天 / 终端开关。没有它时，Alt+Shift+C 也能切换视图。手机上不可用。');
+    ).toBe('在受支持的终端显示聊天 / 终端开关。聊天视图始终显示开关。手机上不可用。');
   });
 });

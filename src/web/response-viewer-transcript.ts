@@ -519,6 +519,80 @@ export function parseExternalCliTranscript(
   return blocks.filter((block) => block.text.trim().length > 0);
 }
 
+/**
+ * Best-effort, read-only view of the currently visible pane. Do not retain snapshots as
+ * history: full-screen repaints, scrolling and resizing can reuse or hide the same rows.
+ * Require recognizable composer chrome to avoid treating a menu or splash as conversation.
+ */
+function lastPaneRow(rows: readonly string[], match: (row: string) => boolean, end = rows.length): number {
+  for (let i = end - 1; i >= 0; i -= 1) if (match(rows[i] ?? '')) return i;
+  return -1;
+}
+
+export function parseChatPanePreview(screen: string, mode: string): ResponseViewerTranscriptBlock[] {
+  const rows = cleanTerminalTranscript(screen.slice(-64 * 1024)).split('\n');
+  const blocks: ResponseViewerTranscriptBlock[] = [];
+  if (mode === 'antigravity') {
+    const footer = lastPaneRow(rows, (row) => /^\s*(?:\? for shortcuts\b|esc to cancel\b)/i.test(row));
+    if (footer < 0) return [];
+    const composer = lastPaneRow(rows, (row) => /^>\s*$/.test(row), footer);
+    if (composer < 0) return [];
+    let body: string[] = [];
+    for (const row of rows.slice(0, composer)) {
+      if (/^[⠀-⣿]  [A-Z].*(?:\.\.\.|…)$/.test(row)) continue;
+      if (/^>\s+\S/.test(row)) {
+        pushBlock(blocks, 'response', body);
+        pushBlock(blocks, 'prompt', [row.replace(/^>\s+/, '')]);
+        body = [];
+      } else {
+        body.push(row);
+      }
+    }
+    // A snapshot without a submitted prompt isn't reliably distinguishable from the home screen.
+    if (!blocks.some((block) => block.kind === 'prompt')) return [];
+    pushBlock(blocks, 'response', body);
+    return blocks.slice(blocks.findIndex((block) => block.kind === 'prompt'));
+  }
+  if (mode !== 'opencode') return [];
+  const bottom = lastPaneRow(rows, (row) => /^\s*╹▀+/.test(row));
+  if (bottom < 0) return [];
+  // The composer ends at the lower box edge. Drop all its rows, including unsent text.
+  let composer = bottom;
+  while (composer > 0 && /^\s*┃/.test(rows[composer - 1] ?? '')) composer -= 1;
+  if (composer === bottom) return [];
+  // At wide widths a right-hand sidebar shares the pane. Prefer the main column only
+  // when the composer's rule has a visible right edge rather than guessing from spaces.
+  const composerEdge = (rows[bottom] ?? '').indexOf('╸');
+  const mainRows = rows.slice(0, composer).map((row) => {
+    return composerEdge < 0
+      ? row
+      : Array.from(row)
+          .slice(0, composerEdge + 1)
+          .join('');
+  });
+  let prompt: string[] = [];
+  let response: string[] = [];
+  for (const row of mainRows) {
+    const line = /^\s*┃ {2}(.+)$/.exec(row);
+    if (line) {
+      if (response.length) {
+        pushBlock(blocks, 'response', response);
+        response = [];
+      }
+      prompt.push(line[1] ?? '');
+    } else {
+      if (prompt.length) {
+        pushBlock(blocks, 'prompt', prompt);
+        prompt = [];
+      }
+      if (blocks.length) response.push(row);
+    }
+  }
+  pushBlock(blocks, 'prompt', prompt);
+  pushBlock(blocks, 'response', response);
+  return blocks;
+}
+
 export function getLastTranscriptResponse(blocks: ResponseViewerTranscriptBlock[]): string {
   for (let i = blocks.length - 1; i >= 0; i -= 1) {
     if (blocks[i]?.kind === 'response') return blocks[i].text;

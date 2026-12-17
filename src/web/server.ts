@@ -2194,16 +2194,22 @@ export class WebServer extends EventEmitter {
       '</head>',
       () => `<script>window.__codemanTranscriptPageKeys=${JSON.stringify(pageKeyClis)};</script>\n</head>`
     );
-    // Which run modes the chat view can show (chat-view.js): the CLIs whose conversation Codeman
-    // reads from a Claude-format transcript, read off the `transcript` capability, never an id
-    // list here. Disabled entries are kept (`listClis`), like the wheel map below: disabling a CLI
-    // never ends its running sessions. Ids only, so JSON.stringify alone is enough.
-    const chatViewClis = listClis()
-      .filter((entry) => entry.capabilities.transcript === 'claude-jsonl')
+    // Advertise the real transcript readers separately from pane previews, which cannot
+    // promise complete history or safely submit into every state of the agent's TUI.
+    const chatClis = listClis();
+    const chatViewClis = chatClis
+      .filter((entry) => ['claude-jsonl', 'codex-rollout'].includes(entry.capabilities.transcript))
+      .map((entry) => entry.id);
+    const chatPreviewClis = chatClis
+      .filter((entry) => entry.id === 'opencode' || entry.id === 'antigravity')
+      .map((entry) => entry.id);
+    const chatLocalOnlyClis = chatClis
+      .filter((entry) => entry.capabilities.transcript === 'codex-rollout')
       .map((entry) => entry.id);
     html = html.replace(
       '</head>',
-      () => `<script>window.__codemanChatViewModes=${JSON.stringify(chatViewClis)};</script>\n</head>`
+      () =>
+        `<script>window.__codemanChatViewModes=${JSON.stringify(chatViewClis)};window.__codemanChatPreviewModes=${JSON.stringify(chatPreviewClis)};window.__codemanChatLocalOnlyModes=${JSON.stringify(chatLocalOnlyClis)};</script>\n</head>`
     );
     // Which run modes keep their PTY rows under a phone keyboard (inline renderers,
     // the `keyboardHold` capability; `_keyboardHoldEligible` in terminal-ui.js). Same

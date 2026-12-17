@@ -222,6 +222,7 @@ import { scanOmpSessionsHistory } from '../../omp-transcript.js';
 import { scanCodexSessionsHistory, codexThreadBySessionId } from '../../codex-transcript.js';
 import {
   transcriptNeedsScreenCapture,
+  parseChatPanePreview,
   getLastTranscriptResponse,
   isExternalCliTranscriptMode,
   parseExternalCliTranscript,
@@ -3280,7 +3281,16 @@ export function registerSessionRoutes(
   app.get('/api/sessions/:id/last-response', async (req) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
-    return lastResponseFor(session, (req.query as { context?: string }).context);
+    const context = (req.query as { context?: string }).context;
+    if (context === 'chat-preview') {
+      // Only a live pane belonging to this session. Never infer a different session from cwd.
+      const supported = session.mode === 'opencode' || session.mode === 'antigravity';
+      const screen =
+        supported && !session.isAdopted && session.muxName ? ctx.mux.capturePaneText?.(session.muxName) : null;
+      const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
+      return { text: getLastTranscriptResponse(messages), timestamp: '', messages };
+    }
+    return lastResponseFor(session, context);
   });
 
   function isCodexInjectedContext(text: string): boolean {

@@ -24189,8 +24189,28 @@ body.keyboard-visible .terminal-container .xterm-screen {
 .chat-view[hidden],
 .chat-view-toggle[hidden],
 .chat-view-dialog[hidden],
+.chat-view-latest[hidden],
+.chat-view-preview-notice[hidden],
+.chat-view-composer[hidden],
 .chat-view-empty[hidden] {
   display: none;
+}
+
+.chat-view-latest {
+  position: absolute;
+  inset-inline-end: 20px;
+  inset-block-start: 44px;
+  z-index: 1;
+  background: var(--floating-bg);
+  min-height: 36px;
+}
+
+.chat-view-preview-notice {
+  margin: 0;
+  padding: 8px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  border-top: 1px solid var(--border);
 }
 
 .chat-view-scroll {

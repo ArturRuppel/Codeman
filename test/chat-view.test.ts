@@ -260,6 +260,56 @@ describe('chat view module', () => {
     expect(app.chatViewEligible('missing')).toBe(false);
   });
 
+  it('draws structured Codex history on iPad and sends through the existing input route', async () => {
+    const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Ready to help.' }]] });
+    win.__codemanChatViewModes = ['claude', 'codex'];
+    win.__codemanChatLocalOnlyModes = ['codex'];
+    win.MobileDetection = { isHandheldDevice: () => false, isTouchDevice: () => true };
+    app.activeSessionId = 's4';
+    app.onChatViewActiveSession('s4');
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/last-response?context=full');
+      expect(app._chatView.thread.textContent).toContain('Ready to help.');
+      app._chatView.input.value = 'Show me the diff';
+      await app._chatViewSend();
+      expect(app._api).toHaveBeenCalledWith(
+        '/api/sessions/s4/input',
+        expect.objectContaining({
+          body: expect.objectContaining({ input: 'Show me the diff\r', useMux: true }),
+        })
+      );
+      app.sessions.get('s4')!.docker = {};
+      expect(app.chatViewEligible('s4')).toBe(false);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it.each(['opencode', 'antigravity'])('keeps the %s pane preview read-only', async (mode) => {
+    const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Visible reply' }]] });
+    win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
+    app.sessions.get('s4')!.mode = mode;
+    app.activeSessionId = 's4';
+    app.onChatViewActiveSession('s4');
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/last-response?context=chat-preview');
+      expect(app._chatView.thread.textContent).toContain('Visible reply');
+      expect(app._chatView.root.querySelector<HTMLFormElement>('form')!.hidden).toBe(true);
+      app._chatView.input.value = 'This must not go into a pane dialog';
+      await app._chatViewSend();
+      expect(app._api).not.toHaveBeenCalled();
+      expect(app._chatView.toggle.hidden).toBe(false);
+      app._chatView.toggle.querySelector<HTMLButtonElement>('[data-mode=terminal]')!.click();
+      expect(app._chatView.root.hidden).toBe(true);
+    } finally {
+      dom.window.close();
+    }
+  });
+
   it('is not offered on a phone, even one turned to landscape', () => {
     const { win, app } = loadModule();
     // A phone in landscape is wider than the phone breakpoint, so its width says "desktop".
@@ -431,7 +481,7 @@ describe('chat view module', () => {
     expect(app._chatView.toggle.hidden).toBe(false);
   });
 
-  it('hides the switch when the setting is off, while Alt+Shift+C still switches views', async () => {
+  it('keeps the way back to Terminal visible from Chat with the setting off', async () => {
     const { win, app } = loadModule({ messages: [[{ role: 'user', text: 'Hi', turn: 1 }]] });
     app.loadAppSettingsFromStorage = () => ({ showChatViewSwitch: false });
     app.onChatViewActiveSession('s1');
@@ -441,7 +491,7 @@ describe('chat view module', () => {
     await settle();
     expect(app.chatViewModeFor('s1')).toBe('chat');
     expect(app._chatView.root.hidden).toBe(false);
-    expect(app._chatView.toggle.hidden).toBe(true);
+    expect(app._chatView.toggle.hidden).toBe(false);
     expect(win.document.body.classList.contains('chat-view-showing')).toBe(true);
 
     app.toggleChatView();
@@ -788,6 +838,11 @@ describe('chat view module', () => {
     box.height = 1080;
     resize();
     expect(scroller.scrollTop).toBe(200);
+    const latest = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-latest')!;
+    expect(latest.hidden).toBe(false);
+    latest.click();
+    expect(scroller.scrollTop).toBe(box.height);
+    expect(latest.hidden).toBe(true);
     app.setChatViewMode('s1', 'terminal');
   });
 

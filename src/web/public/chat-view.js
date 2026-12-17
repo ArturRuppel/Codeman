@@ -6,9 +6,9 @@
  * it covers the terminal (which stays mounted, attached and sized, so the PTY is never resized
  * by a view switch) and draws the conversation from the session's transcript.
  *
- * - Which sessions can have it: those whose run mode Codeman reads from a Claude-format
- *   transcript (`window.__codemanChatViewModes`, published from the `transcript` capability,
- *   never an id list here), local or Docker, not remote and not adopted, and not on a phone.
+ * - Supported modes come from the server. Claude and Codex render structured messages;
+ *   OpenCode and Antigravity can show a read-only preview of the visible pane.
+ *   Adopted sessions and phones remain terminal-only.
  * - Which view a session shows: the per-device choice remembered for that session
  *   (`codeman:chatViewModes` in localStorage), else the per-device setting `chatViewDefault`
  *   (default off, so a session opens in Terminal until the user picks Chat).
@@ -40,6 +40,7 @@
 const CHAT_VIEW_MODES_KEY = 'codeman:chatViewModes';
 /** Wait after an update before re-reading, so a burst of events costs one read. */
 const CHAT_VIEW_RELOAD_DEBOUNCE_MS = 250;
+const CHAT_VIEW_POLL_MS = 2500;
 /** A reader this close to the bottom of the conversation counts as being at the bottom. */
 const CHAT_VIEW_BOTTOM_SLACK_PX = 48;
 /**
@@ -84,9 +85,10 @@ Object.assign(CodemanApp.prototype, {
     const session = sessionId ? this.sessions?.get(sessionId) : null;
     if (!session) return false;
     const modes = Array.isArray(window.__codemanChatViewModes) ? window.__codemanChatViewModes : [];
-    if (!session.mode || !modes.includes(session.mode)) return false;
-    // A remote session's transcript lives on its host, and an adopted one has none Codeman can name.
-    if (session.remote || session.adopt) return false;
+    const preview = this._chatViewIsPreview(sessionId);
+    if (!session.mode || (!modes.includes(session.mode) && !preview)) return false;
+    if (session.adopt || (session.remote && !preview)) return false;
+    if (session.docker && window.__codemanChatLocalOnlyModes?.includes(session.mode)) return false;
     // Phones keep the terminal and its keyboard bars (phase 3 lays the chat view out for them),
     // whatever their orientation or fold: a phone turned to landscape is still a phone.
     if (typeof MobileDetection !== 'undefined') {
@@ -94,6 +96,10 @@ Object.assign(CodemanApp.prototype, {
       if (phone) return false;
     }
     return true;
+  },
+
+  _chatViewIsPreview(sessionId) {
+    return window.__codemanChatPreviewModes?.includes(this.sessions?.get(sessionId)?.mode) === true;
   },
 
   /** The per-device choice for each session, `{ [sessionId]: 'chat' | 'terminal' }`. */
@@ -307,7 +313,22 @@ Object.assign(CodemanApp.prototype, {
     // the newest output finds it there and not at the bottom of the window. It keeps its row
     // while hidden (styles.css), so its coming and going never moves the conversation.
     scroller.insertBefore(status, empty);
-    root.append(scroller, dialog, composer);
+    const latest = document.createElement('button');
+    latest.type = 'button';
+    latest.className = 'chat-view-btn chat-view-latest';
+    latest.textContent = this._chatViewT('Jump to latest');
+    latest.hidden = true;
+    latest.addEventListener('click', () => {
+      const view = this._chatView;
+      view.stuck = true;
+      this._chatViewPin(view);
+      scroller.focus({ preventScroll: true });
+    });
+    const previewNotice = document.createElement('p');
+    previewNotice.className = 'chat-view-preview-notice';
+    previewNotice.textContent = this._chatViewT('Preview of the visible pane. Use Terminal to send messages or see more.');
+    previewNotice.hidden = true;
+    root.append(scroller, latest, dialog, previewNotice, composer);
     wrap.append(root, toggle);
 
     input.addEventListener('keydown', (ev) => {
@@ -399,7 +420,7 @@ Object.assign(CodemanApp.prototype, {
     // #terminalContainer and #cjkInput, which takes terminal.focus() while CJK input is on and
     // sits outside the container, under the chat layer.
     const redirectFocus = () => {
-      if (this._chatViewShowing()) this._chatView?.input.focus({ preventScroll: true });
+      if (this._chatViewShowing()) this._chatViewFocusTarget().focus({ preventScroll: true });
     };
     document.getElementById('terminalContainer')?.addEventListener('focusin', redirectFocus);
     document.getElementById('cjkInput')?.addEventListener('focusin', redirectFocus);
@@ -426,6 +447,10 @@ Object.assign(CodemanApp.prototype, {
       input,
       sendBtn,
       stopBtn,
+      latest,
+      composer,
+      previewNotice,
+      pollTimer: null,
       sessionId: null,
       keys: [],
       // The visible messages of the last draw, for matching pending prompts against.
@@ -582,6 +607,7 @@ Object.assign(CodemanApp.prototype, {
     view.seenTop = view.scroller.scrollTop;
     view.seenHeight = view.scroller.scrollHeight;
     view.seenBox = view.scroller.clientHeight;
+    view.latest.hidden = view.stuck || view.seenHeight - view.seenBox - view.seenTop <= 1;
   },
 
   /** Show the bottom of the conversation. */
@@ -610,6 +636,10 @@ Object.assign(CodemanApp.prototype, {
   },
 
   /** Whether keyboard focus sits in the terminal: inside #terminalContainer, or on #cjkInput. */
+  _chatViewFocusTarget() {
+    return this._chatViewIsPreview(this._chatView.sessionId) ? this._chatView.scroller : this._chatView.input;
+  },
+
   _chatViewFocusInTerminal() {
     const active = document.activeElement;
     if (!active) return false;
@@ -646,8 +676,9 @@ Object.assign(CodemanApp.prototype, {
     // chat view stays hidden, whatever the active session's choice (tile-grid.js syncs it).
     const showChat = eligible && mode === 'chat' && !this._tilesOwnTerminal?.();
 
-    // The setting hides only the switch: the session keeps its view, and Alt+Shift+C still works.
-    view.toggle.hidden = !eligible || !this._chatViewSwitchShown();
+    // Always give a touch user a visible way back from Chat, even with the switch
+    // preference off. That preference controls discoverability from Terminal.
+    view.toggle.hidden = !eligible || (!showChat && !this._chatViewSwitchShown());
     view.chatBtn.setAttribute('aria-pressed', String(showChat));
     view.termBtn.setAttribute('aria-pressed', String(!showChat));
     view.toggle.classList.toggle('chat-view-toggle--over-chat', showChat);
@@ -659,6 +690,7 @@ Object.assign(CodemanApp.prototype, {
     // styles.css hides the keyboard accessory bar while this is set: its keys write into the pane.
     document.body.classList.toggle('chat-view-showing', showChat);
     if (!showChat) {
+      this._chatViewStopPolling(view);
       if (view.statusTimer) {
         clearInterval(view.statusTimer);
         view.statusTimer = null;
@@ -667,7 +699,11 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
 
+    const preview = this._chatViewIsPreview(id);
+    view.composer.hidden = preview;
+    view.previewNotice.hidden = !preview;
     if (previousId !== id) {
+      view.latest.hidden = true;
       view.sessionId = id;
       view.keys = [];
       view.lastMessages = [];
@@ -690,16 +726,22 @@ Object.assign(CodemanApp.prototype, {
     this._chatViewRenderStatus();
     this._chatViewSyncComposer();
     if (previousId !== id || !wasShowing) this._chatViewReload({ immediate: true });
+    this._chatViewSyncPolling(view, preview || window.__codemanChatLocalOnlyModes?.includes(this.sessions.get(id)?.mode));
     // A terminal that already has focus fires no new focusin, so hardware-keyboard input would
     // keep reaching the pane behind the chat view. Move that focus to the conversation now,
     // whatever the tab-switch rule says: focusing the conversation opens no soft keyboard.
     if (this._chatViewFocusInTerminal()) view.scroller.focus({ preventScroll: true });
-    if (focus) requestAnimationFrame(() => view.input.focus({ preventScroll: true }));
+    if (focus) requestAnimationFrame(() => {
+      if (this._chatViewShowing() && view.sessionId === id) {
+        this._chatViewFocusTarget().focus({ preventScroll: true });
+      }
+    });
   },
 
   /** Hide everything (home screen, session gone). */
   _chatViewHide() {
     if (!this._chatView) return;
+    this._chatViewStopPolling(this._chatView);
     if (this._chatView.statusTimer) {
       clearInterval(this._chatView.statusTimer);
       this._chatView.statusTimer = null;
@@ -879,11 +921,40 @@ Object.assign(CodemanApp.prototype, {
     const view = this._chatView;
     if (!view || !view.sessionId) return;
     clearTimeout(view.reloadTimer);
+    view.reloadTimer = null;
     if (opts.immediate) {
       this._chatViewFetch();
       return;
     }
-    view.reloadTimer = setTimeout(() => this._chatViewFetch(), CHAT_VIEW_RELOAD_DEBOUNCE_MS);
+    view.reloadTimer = setTimeout(() => {
+      view.reloadTimer = null;
+      this._chatViewFetch();
+    }, CHAT_VIEW_RELOAD_DEBOUNCE_MS);
+  },
+
+  _chatViewStopPolling(view) {
+    clearInterval(view.pollTimer);
+    view.pollTimer = null;
+  },
+
+  _chatViewSyncPolling(view, needed) {
+    if (!needed) {
+      this._chatViewStopPolling(view);
+      return;
+    }
+    if (view.pollTimer || this._chatViewAgentExited(view.sessionId)) return;
+    view.pollTimer = setInterval(() => {
+      if (!this._chatViewShowing() || this._chatViewAgentExited(view.sessionId)) {
+        this._chatViewStopPolling(view);
+      } else if (
+        !document.hidden &&
+        !view.loading &&
+        !view.reloadTimer &&
+        (this._chatViewIsPreview(view.sessionId) || this._chatViewBusy(view.sessionId))
+      ) {
+        this._chatViewFetch();
+      }
+    }, CHAT_VIEW_POLL_MS);
   },
 
   async _chatViewFetch() {
@@ -896,7 +967,8 @@ Object.assign(CodemanApp.prototype, {
     const sessionId = view.sessionId;
     view.loading = true;
     try {
-      const data = await this._apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=full`);
+      const context = this._chatViewIsPreview(sessionId) ? 'chat-preview' : 'full';
+      const data = await this._apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=${context}`);
       // A read that finished after the user moved on is dropped.
       if (view.sessionId !== sessionId || !this._chatViewShowing()) return;
       if (data && Array.isArray(data.messages)) this._chatViewRender(data.messages);
@@ -918,7 +990,11 @@ Object.assign(CodemanApp.prototype, {
     const plan = helpers.renderPlan(view.keys, keys);
     view.lastMessages = messages;
     view.empty.hidden = messages.length > 0 || this._chatViewPendingEls(view.sessionId).length > 0;
-    if (messages.length === 0) view.empty.textContent = this._chatViewT('No messages yet. Send a prompt to start.');
+    if (messages.length === 0) {
+      view.empty.textContent = this._chatViewT(this._chatViewIsPreview(view.sessionId)
+        ? 'No conversation is visible in the pane.'
+        : 'No messages yet. Send a prompt to start.');
+    }
     if (plan.mode === 'none') {
       this._chatViewSettlePending();
       return;
@@ -1113,7 +1189,7 @@ Object.assign(CodemanApp.prototype, {
   async _chatViewSend() {
     const view = this._chatView;
     const sessionId = view?.sessionId;
-    if (!view || !sessionId || view.sending.has(sessionId)) return;
+    if (!view || !sessionId || this._chatViewIsPreview(sessionId) || view.sending.has(sessionId)) return;
     const value = view.input.value;
     const payload = window.CodemanChatView?.sendPayload(value);
     if (!payload) return;

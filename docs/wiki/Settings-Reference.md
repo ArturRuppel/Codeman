@@ -123,19 +123,21 @@ images it produced. Claude sessions, local and remote (SSH). Nothing is read unt
 stores those diffs (secrets included) under `~/.codeman/edit-history/`; see
 [Working With Files](Working-With-Files#edit-history).
 
-Under **Panels**, **Open Claude sessions in Chat view** (per device, off by default, never on
-phones) picks the view a Claude session opens in. The chat view draws the session's conversation
-as text, with a message box under it, over the terminal. The terminal keeps running underneath, so switching
-views never resizes it. The chat view applies to local and Docker Claude sessions in the main
-view. Remote (SSH) and adopted sessions keep the terminal, and so do the tiles of the tile grid
-and the second pane of a split. Each session remembers its own choice in this browser: press
-`Alt+Shift+C`, or use the Chat / Terminal switch at the terminal's top right, to change it.
-Another browser or device opens the same session in its own default until you choose there too.
-This setting decides only where a session with no choice of its own starts.
+Under **Panels**, **Open supported sessions in Chat view** (per device, off by default,
+available on tablets and desktops) picks the initial view:
 
-**Show the Chat / Terminal switch** (per device, off by default, never on phones) shows that switch
-at the top right of a Claude session. Turn it on to switch views with a click. Without it, each
-session keeps the view it had, and `Alt+Shift+C` still switches views.
+- Local and Docker **Claude Code**, and local **Codex**, have a scrollable transcript with a message box.
+- **OpenCode** and **Antigravity** show a read-only preview of the visible tmux pane when it can be
+  read. This is not a conversation archive. Use **Terminal** to send messages, respond to dialogs,
+  or look beyond the visible pane.
+- Adopted sessions, remote Claude/Codex sessions, phones, tiles, and the second pane of a split
+  stay terminal-only.
+
+The terminal stays mounted underneath Chat. Each session remembers its choice in this browser.
+Use **Jump to latest** when reading further up, and the **Terminal** button to return to the pane.
+
+**Show the Chat / Terminal switch** adds the control to eligible Terminal views. Chat always shows
+it so it's easy to return to Terminal without a keyboard. `Alt+Shift+C` still switches views.
 
 Most header chips default to off. The stock desktop header is system stats, File Viewer, Tiles, and the gear.
 **Header Stats Style** picks how the system stats and plan usage are drawn: *Compact*
