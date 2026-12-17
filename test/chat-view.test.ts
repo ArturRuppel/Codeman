@@ -30,6 +30,20 @@ const read = (name: string) => readFileSync(resolve(import.meta.dirname, '../src
 
 type Msg = { role: string; text: string; turn?: number; keepAlive?: boolean; queued?: boolean; kind?: string };
 
+type ApprovalOption = { n: number; label: string };
+
+type ApprovalItem = {
+  id: string;
+  sessionId: string;
+  kind: 'permission' | 'question' | 'idle';
+  createdAt: number;
+  message?: string;
+  toolName?: string;
+  toolSummary?: string;
+  options?: ApprovalOption[];
+  answerInTerminal?: boolean;
+};
+
 interface ChatHelpers {
   visibleMessages: (m: unknown) => Msg[];
   messageKey: (m: Msg) => string;
@@ -189,6 +203,10 @@ interface ChatApp {
     toggle: HTMLElement;
     thread: HTMLElement;
     dialog: HTMLElement;
+    approvalCard: HTMLElement;
+    approvalItem: ApprovalItem | null;
+    approvalBusy: boolean;
+    approvalTimer: unknown;
     input: HTMLTextAreaElement;
     sendBtn: HTMLButtonElement;
     stopBtn: HTMLButtonElement;
@@ -196,6 +214,8 @@ interface ChatApp {
     statusText: HTMLElement;
     statusTimer: unknown;
   };
+  _chatViewPickApproval: (approvals: ApprovalItem[] | undefined, sessionId: string) => ApprovalItem | null;
+  _chatViewAnswerApproval: (item: ApprovalItem, action: string, option?: number, text?: string) => Promise<void>;
 }
 
 function loadModule(opts: { messages?: Msg[][] } = {}) {
@@ -2095,6 +2115,221 @@ describe('chat view module', () => {
     app.pendingHooks.set('s1', new Set(['permission_prompt']));
     app.onChatViewHooksChanged('s1');
     expect(app._chatView.dialog.hidden).toBe(false);
+  });
+
+  /** A chat view whose inbox read answers with `approvals`, and every other read with nothing. */
+  async function approvalChatView(approvals: ApprovalItem[]) {
+    const { win, app } = loadModule();
+    app._apiJson.mockImplementation(async (url: string) =>
+      url === '/api/approvals' ? { approvals } : { messages: [] }
+    );
+    app.setChatViewMode('s1', 'chat');
+    app.onChatViewActiveSession('s1');
+    await settle();
+    return { win, app };
+  }
+
+  it('renders the pending dialog as an answer card, one button per parsed option', async () => {
+    const { app } = await approvalChatView([
+      {
+        id: 's1:7',
+        sessionId: 's1',
+        kind: 'permission',
+        createdAt: 10,
+        toolName: 'Bash',
+        toolSummary: 'npm test',
+        options: [
+          { n: 1, label: 'Yes' },
+          { n: 2, label: 'No, and tell Claude what to do (esc)' },
+        ],
+      },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    const card = app._chatView.approvalCard;
+    expect(card.hidden).toBe(false);
+    expect(card.textContent).toContain('Bash: npm test');
+    const labels = [...card.querySelectorAll('button')].map((b) => b.textContent);
+    expect(labels).toEqual(['1. Yes', '2. No, and tell Claude what to do (esc)']);
+    // The notice stays beside the card, so the terminal escape remains available.
+    expect(app._chatView.dialog.hidden).toBe(false);
+
+    // While the answer runs, every button of the card is disabled.
+    let release!: (v: unknown) => void;
+    app._apiJson.mockImplementationOnce(() => new Promise((r) => (release = r)));
+    card.querySelectorAll('button')[1]!.click();
+    expect(app._chatView.approvalBusy).toBe(true);
+    expect([...app._chatView.approvalCard.querySelectorAll('button')].every((b) => b.disabled)).toBe(true);
+    release!({ success: true });
+    await settle();
+    expect(app._apiJson).toHaveBeenCalledWith('/api/approvals/s1%3A7/answer', {
+      method: 'POST',
+      body: { action: 'option', option: 2 },
+    });
+    // On success the card goes, before the dialog hooks clear.
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+  });
+
+  it('answers a permission item without parsed options with Approve and Deny', async () => {
+    const { app } = await approvalChatView([
+      { id: 's1:8', sessionId: 's1', kind: 'permission', createdAt: 5, toolName: 'Bash', toolSummary: 'rm -rf' },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    const buttons = [...app._chatView.approvalCard.querySelectorAll('button')];
+    expect(buttons.map((b) => b.textContent)).toEqual(['Approve', 'Deny']);
+    buttons[0]!.click();
+    await settle();
+    expect(app._apiJson).toHaveBeenCalledWith('/api/approvals/s1%3A8/answer', {
+      method: 'POST',
+      body: { action: 'approve' },
+    });
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+  });
+
+  it('offers an idle item a text field with Send instead of digit answers', async () => {
+    const { win, app } = await approvalChatView([
+      { id: 's1:9', sessionId: 's1', kind: 'idle', createdAt: 3, message: 'Claude is idle and waiting for a prompt' },
+    ]);
+    // The idle prompt superseded a permission item whose hook is still pending.
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    const card = app._chatView.approvalCard;
+    expect(card.textContent).toContain('Claude is idle and waiting for a prompt');
+    expect(card.querySelector('button')?.textContent).toBe('Send');
+    const input = card.querySelector('input')!;
+    expect(input).not.toBeNull();
+    input.value = 'run the tests';
+    input.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(app._apiJson).toHaveBeenCalledWith('/api/approvals/s1%3A9/answer', {
+      method: 'POST',
+      body: { action: 'text', text: 'run the tests' },
+    });
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+  });
+
+  it('keeps today\'s notice alone when the inbox holds no answerable item for the session', async () => {
+    const { app } = await approvalChatView([
+      { id: 's2:1', sessionId: 's2', kind: 'permission', createdAt: 4, toolName: 'Bash' },
+      // A screen-read dialog (codex): the answer route refuses keystrokes for it.
+      { id: 's1:2', sessionId: 's1', kind: 'permission', createdAt: 2, toolName: 'Bash', answerInTerminal: true },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+    expect(app._chatView.dialog.hidden).toBe(false);
+  });
+
+  it('picks the newest permission or question item, else the newest idle one', () => {
+    const { app } = loadModule();
+    const pick = app._chatViewPickApproval;
+    const items: ApprovalItem[] = [
+      { id: 'a:1', sessionId: 'a', kind: 'idle', createdAt: 5 },
+      { id: 'a:2', sessionId: 'a', kind: 'permission', createdAt: 3, options: [{ n: 1, label: 'Yes' }] },
+      { id: 'b:1', sessionId: 'b', kind: 'question', createdAt: 9, answerInTerminal: true },
+      { id: 'a:3', sessionId: 'a', kind: 'question', createdAt: 4, answerInTerminal: true },
+    ];
+    expect(pick(items, 'a')?.id).toBe('a:2');
+    expect(pick([items[0]!], 'a')?.id).toBe('a:1');
+    expect(pick(items, 'b')).toBeNull();
+    expect(pick(undefined, 'a')).toBeNull();
+  });
+
+  it('keeps the card and warns when the answer is refused', async () => {
+    const { app } = await approvalChatView([
+      { id: 's1:11', sessionId: 's1', kind: 'permission', createdAt: 1, toolName: 'Bash' },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    app._apiJson.mockResolvedValueOnce(null);
+    app._chatView.approvalCard.querySelector('button')!.click();
+    await settle();
+    expect(app.showToast).toHaveBeenCalledWith(
+      'The answer could not be sent. The dialog may already be resolved.',
+      'warning'
+    );
+    const card = app._chatView.approvalCard;
+    expect(card.hidden).toBe(false);
+    expect([...card.querySelectorAll('button')].every((b) => !b.disabled)).toBe(true);
+  });
+
+  it('keeps the card out of the saved-chat view, like the notice', async () => {
+    const { app } = await approvalChatView([
+      { id: 's1:12', sessionId: 's1', kind: 'permission', createdAt: 1, toolName: 'Bash' },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    expect(app._chatView.approvalCard.hidden).toBe(false);
+    app._chatView.savedId = 'conv-1';
+    app.onChatViewHooksChanged('s1');
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+    expect(app._chatView.dialog.hidden).toBe(true);
+  });
+
+  it('drops the card when the view moves to another session', async () => {
+    const { app } = await approvalChatView([
+      { id: 's1:13', sessionId: 's1', kind: 'permission', createdAt: 1, toolName: 'Bash' },
+    ]);
+    app.pendingHooks.set('s1', new Set(['permission_prompt']));
+    app.onChatViewHooksChanged('s1');
+    await settle();
+    expect(app._chatView.approvalCard.hidden).toBe(false);
+    // s2 is a remote session in the fixture; make it a local Claude chat first.
+    delete app.sessions.get('s2')!.remote;
+    app.activeSessionId = 's2';
+    app.setChatViewMode('s2', 'chat');
+    app.onChatViewActiveSession('s2');
+    await settle();
+    expect(app._chatView.approvalCard.hidden).toBe(true);
+    expect(app._chatView.approvalItem).toBeNull();
+  });
+
+  it('looks again once when the first read found an item without parsed options', async () => {
+    vi.useFakeTimers();
+    try {
+      const { app } = loadModule();
+      const reads: ApprovalItem[][] = [
+        [{ id: 's1:5', sessionId: 's1', kind: 'permission', createdAt: 1, toolName: 'Bash' }],
+        [
+          {
+            id: 's1:5',
+            sessionId: 's1',
+            kind: 'permission',
+            createdAt: 1,
+            toolName: 'Bash',
+            options: [{ n: 1, label: 'Yes' }],
+          },
+        ],
+      ];
+      app._apiJson.mockImplementation(async (url: string) =>
+        url === '/api/approvals' ? { approvals: reads.length > 1 ? reads.shift() : reads[0] } : { messages: [] }
+      );
+      app.setChatViewMode('s1', 'chat');
+      app.onChatViewActiveSession('s1');
+      app.pendingHooks.set('s1', new Set(['permission_prompt']));
+      app.onChatViewHooksChanged('s1');
+      await vi.advanceTimersByTimeAsync(0);
+      const approvalReads = () => app._apiJson.mock.calls.filter(([url]) => url === '/api/approvals').length;
+      expect(approvalReads()).toBe(1);
+      // No options yet: the fallback buttons draw, and one more look is armed.
+      expect(app._chatView.approvalCard.querySelector('button')?.textContent).toBe('Approve');
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(approvalReads()).toBe(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(app._chatView.approvalCard.textContent).toContain('1. Yes');
+      // The second look was the last: no third read follows.
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(approvalReads()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('re-reads on transcript:update only for its own session and only while showing', () => {

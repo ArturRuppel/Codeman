@@ -23,7 +23,10 @@
  *   browser's WebSocket path writes raw bytes and arms no such check. A `clientId` of this page
  *   load and a sequence number make a retried request apply once.
  * - A dialog in the pane (permission, question, plan approval) shows as a notice with a button
- *   that switches to the terminal, where it is answered.
+ *   that switches to the terminal, where it is answered. When the Approvals Inbox holds a
+ *   matching item for the session (docs/chat-view-plan.md, "Dialogs and questions"), an answer
+ *   card above the composer offers the dialog's parsed options through the same answer route;
+ *   the notice stays either way.
  *
  * Messages are model and user text: they go through the Response Viewer's sanitising markdown
  * pipeline (`_buildResponseViewerMessage`), and everything else is set with `textContent`.
@@ -76,6 +79,13 @@ const CHAT_VIEW_IDLE_GRACE_MS = 2000;
  * the pending copy; a command that started a turn stays drawn until the turn ends.
  */
 const CHAT_VIEW_SLASH_PENDING_MS = 4000;
+/**
+ * One look again at the inbox after a read that found an item whose options had not been parsed
+ * yet: the Notification hook can fire before Ink finishes painting the dialog, and the item's
+ * own re-capture (approval-inbox.ts, RECAPTURE_DELAY_MS) fills the options after that window.
+ * At most one such look per pending episode.
+ */
+const CHAT_VIEW_APPROVAL_REFETCH_MS = 1200;
 
 const CHAT_HISTORY_STEP = 60;
 const CHAT_CLI_AGENTS = Object.freeze({
@@ -344,6 +354,13 @@ Object.assign(CodemanApp.prototype, {
     historyPanel.append(historyStatus, historySelect, historyOpen);
     scroller.append(older, thread, empty);
 
+    const approval = document.createElement('div');
+    approval.className = 'chat-view-approval';
+    // The card's own copy translates through _chatViewT at render time, and its question text
+    // and option labels come from the pane; i18n must not touch any of it.
+    approval.setAttribute('data-i18n-skip', '');
+    approval.hidden = true;
+
     const dialog = document.createElement('div');
     dialog.className = 'chat-view-dialog';
     dialog.setAttribute('role', 'status');
@@ -438,7 +455,7 @@ Object.assign(CodemanApp.prototype, {
     previewNotice.className = 'chat-view-preview-notice';
     previewNotice.textContent = this._chatViewT('Preview of the visible pane. Use Terminal to send messages or see more.');
     previewNotice.hidden = true;
-    root.append(scroller, historyTools, latest, backendPanel, historyPanel, dialog, previewNotice, composer);
+    root.append(scroller, historyTools, latest, backendPanel, historyPanel, approval, dialog, previewNotice, composer);
     wrap.append(root, toggle);
 
     input.addEventListener('keydown', (ev) => {
@@ -551,6 +568,12 @@ Object.assign(CodemanApp.prototype, {
       scroller,
       thread,
       empty,
+      approvalCard: approval,
+      approvalItem: null,
+      approvalBusy: false,
+      approvalLoading: false,
+      approvalTimer: null,
+      approvalRefetched: false,
       dialog,
       status,
       statusText,
@@ -902,6 +925,7 @@ Object.assign(CodemanApp.prototype, {
   _chatViewHide() {
     if (!this._chatView) return;
     this._chatViewStopPolling(this._chatView);
+    this._chatViewClearApproval(this._chatView);
     if (this._chatView.statusTimer) {
       clearInterval(this._chatView.statusTimer);
       this._chatView.statusTimer = null;
@@ -928,6 +952,7 @@ Object.assign(CodemanApp.prototype, {
       this._chatView.keys = [];
       this._chatView.lastMessages = [];
       this._chatView.thread.replaceChildren();
+      this._chatViewClearApproval(this._chatView);
     }
   },
 
@@ -1007,7 +1032,217 @@ Object.assign(CodemanApp.prototype, {
   _chatViewSyncDialog(sessionId) {
     const view = this._chatView;
     if (!view) return;
-    view.dialog.hidden = Boolean(view.savedId) || !this._chatViewDialogPending(sessionId);
+    const pending = !view.savedId && this._chatViewDialogPending(sessionId);
+    view.dialog.hidden = !pending;
+    this._chatViewSyncApproval(sessionId, pending);
+  },
+
+  /**
+   * The pending dialog's answer card. While the dialog waits, the inbox may hold an item for
+   * this session (approval-inbox.ts): draw its question and options above the composer, so an
+   * answer goes through the same take-then-write route the inbox drawer and push use. The
+   * notice stays whatever the card does, so the terminal escape remains one switch away.
+   */
+  _chatViewSyncApproval(sessionId, pending) {
+    const view = this._chatView;
+    if (!view) return;
+    if (!pending || view.savedId || sessionId !== view.sessionId) {
+      this._chatViewClearApproval(view);
+      return;
+    }
+    if (view.approvalItem) {
+      this._chatViewRenderApproval();
+      return;
+    }
+    if (this._chatViewShowing()) this._chatViewFetchApproval(sessionId);
+  },
+
+  /** Stop the card's pending state and its refetch timer. */
+  _chatViewClearApproval(view) {
+    if (view.approvalTimer) {
+      clearTimeout(view.approvalTimer);
+      view.approvalTimer = null;
+    }
+    view.approvalItem = null;
+    view.approvalRefetched = false;
+    view.approvalCard.hidden = true;
+  },
+
+  /**
+   * The item to answer, from `GET /api/approvals`: this session's newest permission or question
+   * item, else its newest idle one (the permission hook can stay pending while a later idle
+   * prompt superseded the item). Alert-only items (`answerInTerminal`, whose keystrokes the
+   * answer route refuses) are no match: the notice alone covers those.
+   */
+  _chatViewPickApproval(approvals, sessionId) {
+    const items = (Array.isArray(approvals) ? approvals : []).filter(
+      (item) => item && item.sessionId === sessionId && !item.answerInTerminal
+    );
+    const preferred = items.filter((item) => item.kind === 'permission' || item.kind === 'question');
+    const pool = preferred.length > 0 ? preferred : items;
+    return pool.reduce((newest, item) => (!newest || item.createdAt > newest.createdAt ? item : newest), null);
+  },
+
+  async _chatViewFetchApproval(sessionId) {
+    const view = this._chatView;
+    if (!view || view.approvalLoading || view.approvalBusy) return;
+    view.approvalLoading = true;
+    try {
+      const data = await this._apiJson('/api/approvals');
+      // The session can move on, the dialog be answered, or the view hide while the read ran.
+      if (
+        !this._chatViewDialogPending(sessionId) ||
+        view.sessionId !== sessionId ||
+        view.savedId ||
+        !this._chatViewShowing()
+      ) {
+        return;
+      }
+      const item = this._chatViewPickApproval(data?.approvals, sessionId);
+      if (!item) {
+        if (!view.approvalRefetched) {
+          view.approvalRefetched = true;
+          this._chatViewScheduleApprovalFetch(sessionId);
+        }
+        return;
+      }
+      view.approvalItem = item;
+      this._chatViewClearApprovalTimer(view);
+      this._chatViewRenderApproval();
+      // The options land with the item's re-capture; look again once when the first read drew
+      // a card from an item that has none yet.
+      if (item.kind !== 'idle' && !(item.options && item.options.length > 0) && !view.approvalRefetched) {
+        view.approvalRefetched = true;
+        this._chatViewScheduleApprovalFetch(sessionId);
+      }
+    } finally {
+      view.approvalLoading = false;
+    }
+  },
+
+  /** Stop the card's refetch timer. */
+  _chatViewClearApprovalTimer(view) {
+    if (view.approvalTimer) {
+      clearTimeout(view.approvalTimer);
+      view.approvalTimer = null;
+    }
+  },
+
+  _chatViewScheduleApprovalFetch(sessionId) {
+    const view = this._chatView;
+    if (!view || view.approvalTimer) return;
+    view.approvalTimer = setTimeout(() => {
+      view.approvalTimer = null;
+      if (view.savedId || view.sessionId !== sessionId || !this._chatViewDialogPending(sessionId)) return;
+      this._chatViewFetchApproval(sessionId);
+    }, CHAT_VIEW_APPROVAL_REFETCH_MS);
+  },
+
+  /** Draw the card from `view.approvalItem`, or leave it hidden when there is none to answer. */
+  _chatViewRenderApproval() {
+    const view = this._chatView;
+    if (!view) return;
+    const card = view.approvalCard;
+    const item = view.approvalItem;
+    const show = !!item && item.sessionId === view.sessionId && !view.savedId && !item.answerInTerminal;
+    card.hidden = !show;
+    if (!show) return;
+    const busy = !!view.approvalBusy;
+    card.replaceChildren();
+    const text = document.createElement('div');
+    text.className = 'chat-view-approval-text';
+    const summary = item.message
+      ? item.message
+      : item.toolName
+        ? `${item.toolName}${item.toolSummary ? ': ' + item.toolSummary : ''}`
+        : '';
+    text.textContent = summary || this._chatViewT('A dialog is waiting for your answer.');
+    const actions = document.createElement('div');
+    actions.className = 'chat-view-approval-actions';
+    if (item.kind === 'idle') {
+      // An idle prompt is not a dialog: the answer is the next line of the prompt, which the
+      // `text` action types and submits. No digit answers exist for it.
+      const row = document.createElement('div');
+      row.className = 'chat-view-approval-text-row';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'chat-view-approval-input';
+      input.setAttribute('dir', 'auto');
+      input.setAttribute('aria-label', this._chatViewT('Message'));
+      const submit = () => {
+        const value = input.value.trim();
+        if (value) this._chatViewAnswerApproval(item, 'text', undefined, value);
+      };
+      const send = document.createElement('button');
+      send.type = 'button';
+      send.className = 'chat-view-btn chat-view-approval-btn chat-view-btn-primary';
+      send.textContent = this._chatViewT('Send');
+      send.addEventListener('click', submit);
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.isComposing) {
+          ev.preventDefault();
+          submit();
+        }
+      });
+      row.append(input, send);
+      actions.append(row);
+    } else if (item.options && item.options.length > 0) {
+      for (const option of item.options) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className =
+          'chat-view-btn chat-view-approval-btn' + (option.n === 1 ? ' chat-view-btn-primary' : '');
+        btn.textContent = `${option.n}. ${option.label}`;
+        btn.addEventListener('click', () => this._chatViewAnswerApproval(item, 'option', option.n));
+        actions.append(btn);
+      }
+    } else {
+      const approve = document.createElement('button');
+      approve.type = 'button';
+      approve.className = 'chat-view-btn chat-view-approval-btn chat-view-btn-primary';
+      approve.textContent = this._chatViewT('Approve');
+      approve.addEventListener('click', () => this._chatViewAnswerApproval(item, 'approve'));
+      const deny = document.createElement('button');
+      deny.type = 'button';
+      deny.className = 'chat-view-btn chat-view-approval-btn chat-view-approval-btn-danger';
+      deny.textContent = this._chatViewT('Deny');
+      deny.addEventListener('click', () => this._chatViewAnswerApproval(item, 'deny'));
+      actions.append(approve, deny);
+    }
+    card.append(text, actions);
+    // While an answer runs, the whole card waits: every button and the text field are disabled.
+    for (const btn of card.querySelectorAll('button')) btn.disabled = busy;
+    const cardInput = card.querySelector('input');
+    if (cardInput) cardInput.disabled = busy;
+  },
+
+  /**
+   * Answer through the inbox route, which re-reads the pane before it types anything. While the
+   * request runs the card's buttons are disabled; on success the card goes (the dialog hooks
+   * will fire and the existing notice logic takes over); on failure it stays.
+   */
+  async _chatViewAnswerApproval(item, action, option, text) {
+    const view = this._chatView;
+    if (!view || view.approvalBusy || !item || item.sessionId !== view.sessionId) return;
+    const sessionId = view.sessionId;
+    view.approvalBusy = true;
+    this._chatViewRenderApproval();
+    const body =
+      action === 'text' ? { action, text } : option !== undefined ? { action, option } : { action };
+    try {
+      const data = await this._apiJson(`/api/approvals/${encodeURIComponent(item.id)}/answer`, {
+        method: 'POST',
+        body,
+      });
+      if (data) {
+        this._chatViewClearApproval(view);
+      } else {
+        this.showToast?.(this._chatViewT('The answer could not be sent. The dialog may already be resolved.'), 'warning');
+      }
+    } finally {
+      view.approvalBusy = false;
+      if (view.sessionId === sessionId) this._chatViewRenderApproval();
+    }
   },
 
   /** Whether `sessionId` runs a turn the chat view shows: busy, and not Codeman's keep-alive turn. */
@@ -1312,6 +1547,7 @@ Object.assign(CodemanApp.prototype, {
       if (view.sessionId !== id || !this._chatViewShowing()) return;
       if (!Array.isArray(data?.messages)) throw new Error('saved history not available');
       view.savedId = conversationId;
+      this._chatViewClearApproval(view);
       this._chatViewResetHistoryView(view);
       view.historyPanel.hidden = true;
       view.composer.hidden = true;
