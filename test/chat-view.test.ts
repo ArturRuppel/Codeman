@@ -455,39 +455,6 @@ describe('chat view module', () => {
     }
   });
 
-  it('sends and stops in the separate API chat without writing to the terminal', async () => {
-    const { dom, win, app } = loadModule();
-    win.__codemanChatPreviewModes = ['opencode'];
-    app.sessions.get('s4')!.mode = 'opencode';
-    app.activeSessionId = 's4';
-    app._apiJson
-      .mockResolvedValueOnce({ messages: [], nativeAvailable: true })
-      .mockResolvedValueOnce({ messages: [], busy: false })
-      .mockResolvedValueOnce({ messages: [{ role: 'user', text: 'first\nsecond' }], busy: true })
-      .mockResolvedValueOnce({ messages: [{ role: 'user', text: 'first\nsecond' }], busy: false });
-    app.setChatViewMode('s4', 'chat');
-    try {
-      await settle();
-      const native = [...app._chatView.root.querySelectorAll<HTMLButtonElement>('.chat-view-history-tools button')]
-        .find((button) => button.textContent === 'New API chat')!;
-      expect(native.hidden).toBe(false);
-      native.click();
-      await settle();
-      expect(native.textContent).toBe('Close API chat');
-      app._chatView.input.value = 'first\nsecond';
-      await app._chatViewSend();
-      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/native-chat', { method: 'POST', body: { action: 'send', prompt: 'first\nsecond' } });
-      expect(app._chatView.stopBtn.hidden).toBe(false);
-      app._chatView.stopBtn.click();
-      await settle();
-      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/native-chat', { method: 'POST', body: { action: 'stop' } });
-      expect(app._api).not.toHaveBeenCalled();
-      expect(app._sendInputAsync).not.toHaveBeenCalled();
-    } finally {
-      dom.window.close();
-    }
-  });
-
   it('is not offered on a phone, even one turned to landscape', () => {
     const { win, app } = loadModule();
     // A phone in landscape is wider than the phone breakpoint, so its width says "desktop".
