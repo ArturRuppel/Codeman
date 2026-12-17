@@ -236,6 +236,7 @@ import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
 import { readCodexChatHistory } from '../codex-chat-history.js';
 import type { ChatToolCall } from '../chat-tool-history.js';
 import { validSavedConversationId, type SavedAgentRequest } from '../agent-saved-history.js';
+import { NativeAgentChat } from '../native-agent-chat.js';
 
 // Path to linked-cases registry (same file used by case-routes resolveCasePath)
 const LINKED_CASES_FILE = dataPath('linked-cases.json');
@@ -3328,6 +3329,87 @@ export function registerSessionRoutes(
   };
   ctx.lastResponseFor = lastResponseFor;
 
+  // Explicit pilot only. Never move a regular pane onto this connection.
+  const nativeChats = new Map<string, { chat: NativeAgentChat; ready: boolean; lastRead: number }>();
+  function nativeAvailable(session: Session) {
+    return process.env.CODEMAN_NATIVE_CHAT_PILOT === '1' && supportsSavedAgentHistory(session) &&
+      (session.mode === 'opencode' || session.mode === 'antigravity');
+  }
+
+  if (process.env.CODEMAN_NATIVE_CHAT_PILOT === '1') {
+    const sweep = setInterval(() => {
+      for (const [id, entry] of nativeChats) {
+        if (!ctx.sessions.has(id) || (!entry.chat.busy && Date.now() - entry.lastRead > 30 * 60_000)) {
+          entry.chat.close();
+          nativeChats.delete(id);
+        }
+      }
+    }, 60_000);
+    sweep.unref();
+    app.addHook('onClose', async () => {
+      clearInterval(sweep);
+      for (const { chat } of nativeChats.values()) chat.close();
+      nativeChats.clear();
+    });
+  }
+
+  app.get('/api/sessions/:id/native-chat', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    const entry = nativeChats.get(id);
+    if (!nativeAvailable(session) || !entry?.ready) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
+    const { toolId } = req.query as { toolId?: string };
+    if (toolId !== undefined && (typeof toolId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(toolId))) {
+      return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
+    }
+    entry.lastRead = Date.now();
+    return entry.chat.snapshot(toolId);
+  });
+
+  const nativeChatAction = z.discriminatedUnion('action', [
+    z.object({ action: z.literal('start') }),
+    z.object({ action: z.literal('send'), prompt: z.string().trim().min(1).max(32768) }),
+    z.object({ action: z.literal('stop') }),
+    z.object({ action: z.literal('close') }),
+  ]);
+  app.post('/api/sessions/:id/native-chat', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    if (!nativeAvailable(session)) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
+    const action = parseBody(nativeChatAction, req.body);
+    const existing = nativeChats.get(id);
+    if (action.action === 'start') {
+      if (existing || nativeChats.size >= 4) return reply.code(409).send(createErrorResponse(ApiErrorCode.CONFLICT, 'A native chat is already starting/open here, or the pilot is full.'));
+      let chat: NativeAgentChat | undefined;
+      try {
+        chat = NativeAgentChat.launch(session.mode as 'opencode' | 'antigravity', session.workingDir);
+        const entry = { chat, ready: false, lastRead: Date.now() };
+        nativeChats.set(id, entry);
+        await chat.start(session.workingDir);
+        if (ctx.sessions.get(id) !== session) throw new Error('Workspace session closed.');
+        entry.ready = true;
+        return chat.snapshot();
+      } catch {
+        chat?.close();
+        nativeChats.delete(id);
+        return reply.code(503).send(createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Could not open a new native chat. Check the agent installation and sign-in.'));
+      }
+    }
+    if (!existing?.ready) {
+      if (!existing && action.action === 'close') return { messages: [], closed: true };
+      return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
+    }
+    existing.lastRead = Date.now();
+    if (action.action === 'close') {
+      if (existing.chat.busy) return reply.code(409).send(createErrorResponse(ApiErrorCode.CONFLICT, 'Stop or wait for the turn before closing this native chat.'));
+      existing.chat.close();
+      nativeChats.delete(id);
+    } else if (action.action === 'send' ? !existing.chat.send(action.prompt) : !existing.chat.stop()) {
+      return reply.code(409).send(createErrorResponse(ApiErrorCode.CONFLICT, 'The agent is not ready for that action.'));
+    }
+    return existing.chat.snapshot();
+  });
+
   function supportsSavedAgentHistory(session: Session) {
     // These stores belong to the account running Codeman, not a Codeman
     // multi-user tenant. Never infer ownership from a shared directory.
@@ -3457,7 +3539,11 @@ export function registerSessionRoutes(
       const screen =
         supported && !session.isAdopted && session.muxName ? ctx.mux.capturePaneText?.(session.muxName) : null;
       const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
-      return { text: getLastTranscriptResponse(messages), timestamp: '', messages, ...(supportsSavedAgentHistory(session) && { savedHistory: true }) };
+      return {
+        text: getLastTranscriptResponse(messages), timestamp: '', messages,
+        ...(supportsSavedAgentHistory(session) && { savedHistory: true }),
+        ...(nativeAvailable(session) && { nativeAvailable: true, nativeActive: nativeChats.get(id)?.ready === true }),
+      };
     }
     const result = await lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);
     return context === 'chat-history' && query.toolId === undefined && supportsSavedAgentHistory(session)
