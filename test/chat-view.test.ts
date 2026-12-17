@@ -291,6 +291,7 @@ describe('chat view module', () => {
     const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Visible reply' }]] });
     win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
     app.sessions.get('s4')!.mode = mode;
+    if (mode === 'opencode') app.sessions.get('s4')!.remote = { hostId: 'remote' };
     app.activeSessionId = 's4';
     app.onChatViewActiveSession('s4');
     app.setChatViewMode('s4', 'chat');
@@ -305,6 +306,57 @@ describe('chat view module', () => {
       expect(app._chatView.toggle.hidden).toBe(false);
       app._chatView.toggle.querySelector<HTMLButtonElement>('[data-mode=terminal]')!.click();
       expect(app._chatView.root.hidden).toBe(true);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('polls an idle Codex session without switching views', async () => {
+    const { dom, win, app } = loadModule({
+      messages: [
+        [{ role: 'user', text: 'Question' }],
+        [
+          { role: 'user', text: 'Question' },
+          { role: 'assistant', text: 'New answer' },
+        ],
+      ],
+    });
+    win.__codemanChatViewModes = ['codex'];
+    win.__codemanChatLocalOnlyModes = ['codex'];
+    const intervals: Array<() => void> = [];
+    win.setInterval = (fn: () => void) => (intervals.push(fn), 1);
+    app.activeSessionId = 's4';
+    app.onChatViewActiveSession('s4');
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      expect(app._chatView.thread.textContent).not.toContain('New answer');
+      intervals[0]!();
+      await settle();
+      expect(app._chatView.thread.textContent).toContain('New answer');
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('can send a short prompt from the empty local OpenCode view', async () => {
+    const { dom, win, app } = loadModule();
+    win.__codemanChatPreviewModes = ['opencode'];
+    app.sessions.get('s4')!.mode = 'opencode';
+    app.activeSessionId = 's4';
+    app.onChatViewActiveSession('s4');
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      expect(app._chatView.root.querySelector<HTMLFormElement>('form')!.hidden).toBe(false);
+      app._chatView.input.value = 'Hello OpenCode';
+      await app._chatViewSend();
+      expect(app._api).toHaveBeenCalledWith(
+        '/api/sessions/s4/input',
+        expect.objectContaining({
+          body: expect.objectContaining({ openCodeChat: true, input: 'Hello OpenCode\r' }),
+        })
+      );
     } finally {
       dom.window.close();
     }

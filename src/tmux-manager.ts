@@ -4484,8 +4484,13 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
    * - `Enter` key is sent as a SEPARATE tmux invocation after a small delay
    * - Ink (Claude CLI) needs text and Enter split to avoid treating Enter as a newline
    */
-  async sendInput(sessionId: string, input: string, options?: { beforeDispatch?: () => boolean }): Promise<boolean> {
-    if (options?.beforeDispatch && input !== '\r') return false;
+  async sendInput(
+    sessionId: string,
+    input: string,
+    options?: { beforeDispatch?: () => boolean; guardedPaste?: boolean }
+  ): Promise<boolean> {
+    if (options?.guardedPaste && (!options.beforeDispatch || /[\r\n]/.test(input) || !input.trim())) return false;
+    if (options?.beforeDispatch && !options.guardedPaste && input !== '\r') return false;
     const session = this.sessions.get(sessionId);
     if (!session) {
       console.error(
@@ -4511,6 +4516,19 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
     }
 
     try {
+      if (options?.guardedPaste && options.beforeDispatch) {
+        const commands = buildPasteTextCommands(this.tmux(), session.muxName, input);
+        await run(commands.set);
+        let pasted = false;
+        try {
+          if (!options.beforeDispatch()) return false;
+          await run(commands.paste);
+          pasted = true;
+          return true;
+        } finally {
+          if (!pasted) await run(commands.discard).catch(() => undefined);
+        }
+      }
       const hasCarriageReturn = input.includes('\r');
       // Leading and trailing blank lines are dropped, so neither `"\nfix it\r"` nor
       // `"  \nfix it\r"` pastes an empty first line (nor `"fix it\n\r"` an empty last

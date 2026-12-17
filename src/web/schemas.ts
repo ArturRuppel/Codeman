@@ -1904,6 +1904,7 @@ export const SettingsUpdateSchema = z
  * Schema for POST /api/sessions/:id/input with length limit
  */
 export const SessionInputWithLimitSchema = z.object({
+  openCodeChat: z.boolean().optional(),
   // One limit for both transports (issue #484): the route's own length check and
   // ws-routes.ts read the same constant, so a schema cap above it only hid which
   // check refused the input.

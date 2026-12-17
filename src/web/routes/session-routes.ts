@@ -2333,7 +2333,10 @@ export function registerSessionRoutes(
 
   app.post('/api/sessions/:id/input', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { input, useMux, seq, clientId, wait, waitTimeout } = parseBody(SessionInputWithLimitSchema, req.body);
+    const { input, useMux, seq, clientId, wait, waitTimeout, openCodeChat } = parseBody(
+      SessionInputWithLimitSchema,
+      req.body
+    );
     const session = findSessionOrFail(ctx, id, req);
 
     const inputStr = String(input);
@@ -2368,6 +2371,22 @@ export function registerSessionRoutes(
     const duplicate = tagged && !session.shouldApplyInput(clientId as string, seq as number);
     if (duplicate && !wantsWait) {
       return {};
+    }
+
+    if (openCodeChat) {
+      // Chat input never falls back to raw terminal keystrokes, even on refusal.
+      if (duplicate) return {};
+      const prompt = inputStr.endsWith('\r') ? inputStr.slice(0, -1).trim() : '';
+      const result = await session.submitOpenCodeChatPrompt(prompt);
+      if (result === 'sent') return {};
+      if (tagged) session.forgetInputSeq(clientId as string, seq as number);
+      const message =
+        result === 'inspect-draft'
+          ? 'Not confirmed. Check Terminal before trying again; the draft may be there.'
+          : result === 'cannot-fit'
+            ? 'Use Terminal for long or multiline messages and commands.'
+            : 'OpenCode’s prompt is not empty and ready. Check Terminal before sending.';
+      return reply.code(409).send(createErrorResponse(ApiErrorCode.CONFLICT, message));
     }
 
     // Wake-on-LAN (remote-wake.ts): a wake-enabled remote host that suspended leaves

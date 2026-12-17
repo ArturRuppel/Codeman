@@ -75,6 +75,7 @@ import type { GitFetchStatus } from './git-fetch.js';
 import { resolveAndClaimOmpSessionId } from './utils/omp-session-resolver.js';
 import { claudeTranscriptExists } from './utils/claude-transcript.js';
 import { probePathKind } from './utils/bounded-path-probe.js';
+import { acceptsOpenCodeChatPrompt, readOpenCodeChatComposer } from './utils/opencode-chat-pane.js';
 import type { LiveWorktree } from './live-worktree.js';
 import { PATH_PROBE_TIMEOUT_MS, WORKSPACE_REALPATH_RETRY_MS } from './config/path-probe.js';
 import { matchesPattern } from './config/cli-registry/patterns.js';
@@ -5226,6 +5227,78 @@ export class Session extends EventEmitter {
             : 0,
         };
   }
+  /**
+   * Submit one short OpenCode prompt only if the empty normal composer is
+   * visible, then verify the exact staged draft again before sending Enter.
+   * Any uncertain state is left for the owner to inspect in Terminal.
+   */
+  async submitOpenCodeChatPrompt(text: string): Promise<'sent' | 'not-ready' | 'cannot-fit' | 'inspect-draft'> {
+    if (
+      this.mode !== 'opencode' ||
+      this.remote ||
+      this.docker ||
+      this._adopt ||
+      this._guardedPendingWrites ||
+      this.guardedInputHeld ||
+      !this._mux ||
+      !this._muxSession
+    )
+      return 'not-ready';
+    const mux = this._mux;
+    const pane = this._muxSession.muxName;
+    const generation = this.guardedInputGeneration;
+    const rev = this._guardedInputRevision;
+    const read = () => {
+      if (
+        this._isStopped ||
+        this._closing ||
+        this.paneExit ||
+        this.paneLifecycleInFlight ||
+        this.guardedInputGeneration !== generation ||
+        this._guardedInputRevision !== rev
+      )
+        return null;
+      return readOpenCodeChatComposer(mux.capturePaneText?.(pane, undefined, { styles: true }) ?? '');
+    };
+    const initial = read();
+    if (!initial?.idle || initial.text) return 'not-ready';
+    if (!acceptsOpenCodeChatPrompt(text, initial.width)) return 'cannot-fit';
+    const matches = (expected: string) => {
+      const current = read();
+      return (
+        current?.idle === true &&
+        current.text === expected &&
+        current.width === initial.width &&
+        current.left === initial.left
+      );
+    };
+    this._submitVerifier?.cancel();
+    this._guardedSubmitInFlight = true;
+    try {
+      let staged = false;
+      const pasted = await mux.sendInput(this.id, text, {
+        guardedPaste: true,
+        beforeDispatch: () => (staged = matches('')),
+      });
+      if (!pasted) return staged ? 'inspect-draft' : 'not-ready';
+      for (let attempt = 0; attempt < 8; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        if (this.guardedInputGeneration !== generation || this._guardedInputRevision !== rev) break;
+        if (!matches(text)) continue;
+        const sent = await mux.sendInput(this.id, '\r', { beforeDispatch: () => matches(text) });
+        if (!sent) return 'inspect-draft';
+        this._guardedInputRevision++;
+        // Track the prompt without writing it a second time.
+        this._emitSubmittedPrompt(this._trackSubmit(`${text}\r`, { fromUser: true }));
+        return 'sent';
+      }
+      return 'inspect-draft';
+    } finally {
+      this._guardedSubmitInFlight = false;
+      this._drainGuardedHeld();
+    }
+  }
+
   /** Stage through ordinary delivery, after cancelling any older Enter retry timer. */
   async stageGuardedInput(message: string): Promise<boolean> {
     if (/[\r\n]/.test(message)) return false;

@@ -102,6 +102,15 @@ Object.assign(CodemanApp.prototype, {
     return window.__codemanChatPreviewModes?.includes(this.sessions?.get(sessionId)?.mode) === true;
   },
 
+  _chatViewIsOpenCodeComposer(sessionId) {
+    const session = this.sessions?.get(sessionId);
+    return session?.mode === 'opencode' && !session.remote && !session.docker && !session.adopt;
+  },
+
+  _chatViewCanCompose(sessionId) {
+    return !this._chatViewIsPreview(sessionId) || this._chatViewIsOpenCodeComposer(sessionId);
+  },
+
   /** The per-device choice for each session, `{ [sessionId]: 'chat' | 'terminal' }`. */
   _chatViewStoredModes() {
     try {
@@ -447,6 +456,7 @@ Object.assign(CodemanApp.prototype, {
       input,
       sendBtn,
       stopBtn,
+      attachBtn,
       latest,
       composer,
       previewNotice,
@@ -637,7 +647,7 @@ Object.assign(CodemanApp.prototype, {
 
   /** Whether keyboard focus sits in the terminal: inside #terminalContainer, or on #cjkInput. */
   _chatViewFocusTarget() {
-    return this._chatViewIsPreview(this._chatView.sessionId) ? this._chatView.scroller : this._chatView.input;
+    return this._chatViewCanCompose(this._chatView.sessionId) ? this._chatView.input : this._chatView.scroller;
   },
 
   _chatViewFocusInTerminal() {
@@ -700,8 +710,13 @@ Object.assign(CodemanApp.prototype, {
     }
 
     const preview = this._chatViewIsPreview(id);
-    view.composer.hidden = preview;
+    const openCode = this._chatViewIsOpenCodeComposer(id);
+    view.composer.hidden = !this._chatViewCanCompose(id);
+    view.attachBtn.hidden = openCode;
     view.previewNotice.hidden = !preview;
+    view.previewNotice.textContent = this._chatViewT(openCode
+      ? 'OpenCode preview shows the visible pane. Use Terminal for long messages, attachments, and dialogs.'
+      : 'Preview of the visible pane. Use Terminal to send messages or see more.');
     if (previousId !== id) {
       view.latest.hidden = true;
       view.sessionId = id;
@@ -891,7 +906,7 @@ Object.assign(CodemanApp.prototype, {
   _chatViewSyncComposer() {
     const view = this._chatView;
     if (!view) return;
-    view.stopBtn.hidden = !this._chatViewBusy(view.sessionId);
+    view.stopBtn.hidden = this._chatViewIsOpenCodeComposer(view.sessionId) || !this._chatViewBusy(view.sessionId);
     const payload = window.CodemanChatView?.sendPayload(view.input.value);
     view.sendBtn.disabled =
       view.sending.has(view.sessionId) ||
@@ -949,8 +964,7 @@ Object.assign(CodemanApp.prototype, {
       } else if (
         !document.hidden &&
         !view.loading &&
-        !view.reloadTimer &&
-        (this._chatViewIsPreview(view.sessionId) || this._chatViewBusy(view.sessionId))
+        !view.reloadTimer
       ) {
         this._chatViewFetch();
       }
@@ -991,7 +1005,7 @@ Object.assign(CodemanApp.prototype, {
     view.lastMessages = messages;
     view.empty.hidden = messages.length > 0 || this._chatViewPendingEls(view.sessionId).length > 0;
     if (messages.length === 0) {
-      view.empty.textContent = this._chatViewT(this._chatViewIsPreview(view.sessionId)
+      view.empty.textContent = this._chatViewT(!this._chatViewCanCompose(view.sessionId)
         ? 'No conversation is visible in the pane.'
         : 'No messages yet. Send a prompt to start.');
     }
@@ -1189,10 +1203,15 @@ Object.assign(CodemanApp.prototype, {
   async _chatViewSend() {
     const view = this._chatView;
     const sessionId = view?.sessionId;
-    if (!view || !sessionId || this._chatViewIsPreview(sessionId) || view.sending.has(sessionId)) return;
+    if (!view || !sessionId || !this._chatViewCanCompose(sessionId) || view.sending.has(sessionId)) return;
     const value = view.input.value;
     const payload = window.CodemanChatView?.sendPayload(value);
     if (!payload) return;
+    const openCode = this._chatViewIsOpenCodeComposer(sessionId);
+    if (openCode && payload.includes('\n')) {
+      this.showToast?.(this._chatViewT('Use Terminal for multiline OpenCode messages.'), 'warning');
+      return;
+    }
     // A dialog in the pane would take the text and the Enter. The box keeps the message.
     if (this._chatViewDialogPending(sessionId)) {
       const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
@@ -1236,7 +1255,7 @@ Object.assign(CodemanApp.prototype, {
         try {
           const res = await this._api(`/api/sessions/${encodeURIComponent(sessionId)}/input`, {
             method: 'POST',
-            body: { input: payload, useMux: true, clientId: this._chatViewClientId, seq },
+            body: { input: payload, useMux: true, clientId: this._chatViewClientId, seq, ...(openCode ? { openCodeChat: true } : {}) },
             signal: controller.signal,
           });
           if (res && res.ok) {
@@ -1327,6 +1346,7 @@ Object.assign(CodemanApp.prototype, {
    * began, and put their paths in its message box.
    */
   async _chatViewAttach(files, sessionId) {
+    if (this._chatViewIsPreview(sessionId)) return;
     if (!sessionId || !files?.length || typeof this._admitPromptAttachments !== 'function') return;
     const media = this._admitPromptAttachments(files);
     if (media.length > 0) await this._chatViewUpload(media, sessionId);
@@ -1338,6 +1358,7 @@ Object.assign(CodemanApp.prototype, {
    * whose session has closed since is dropped.
    */
   async _chatViewUpload(media, sessionId) {
+    if (this._chatViewIsPreview(sessionId)) return;
     const view = this._chatView;
     if (!view || !sessionId || !media?.length) return;
     if (!this.sessions?.has(sessionId)) return;

@@ -127,9 +127,9 @@ Under **Panels**, **Open supported sessions in Chat view** (per device, off by d
 available on tablets and desktops) picks the initial view:
 
 - Local and Docker **Claude Code**, and local **Codex**, have a scrollable transcript with a message box.
-- **OpenCode** and **Antigravity** show a read-only preview of the visible tmux pane when it can be
-  read. This is not a conversation archive. Use **Terminal** to send messages, respond to dialogs,
-  or look beyond the visible pane.
+- **OpenCode** and **Antigravity** show a preview of the visible tmux pane, not a conversation archive.
+  Local **OpenCode** also accepts short, single-line messages when the terminal composer is empty and
+  ready. Use **Terminal** for longer messages, attachments, or dialogs. **Antigravity** is read-only.
 - Adopted sessions, remote Claude/Codex sessions, phones, tiles, and the second pane of a split
   stay terminal-only.
 
