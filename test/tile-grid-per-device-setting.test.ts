@@ -110,7 +110,10 @@ describe('the device default: ON on desktop, OFF on handhelds and touch-primary 
   });
 
   it('a touch-primary tablet (coarse primary pointer, not a handheld): OFF, and only that key changes', () => {
-    expect(defaultsOn(TABLET)).toEqual({ showTileGridButton: false });
+    // The fork's sessionListLayout default rides along on every non-handheld
+    // (settings-ui.js's forkDefaults); the Tiles posture default is the only
+    // key the coarse pointer adds on top of it.
+    expect(defaultsOn(TABLET)).toEqual({ sessionListLayout: 'sidebar-rich', showTileGridButton: false });
     expect(resolved(TABLET)).toBe(false);
   });
 
@@ -180,7 +183,8 @@ describe('the device default: ON on desktop, OFF on handhelds and touch-primary 
     });
     vm.runInContext(SOURCE, context, { filename: 'settings-ui.js' });
     const app = Object.create(CodemanApp.prototype) as { getDefaultSettings(): Record<string, unknown> };
-    expect(app.getDefaultSettings()).toEqual({});
+    // The fork's non-handheld default, not an empty object (see the tablet test).
+    expect(app.getDefaultSettings()).toEqual({ sessionListLayout: 'sidebar-rich' });
   });
 
   it('the Ctrl+Shift+G chord follows the same default: inert on a tablet with nothing stored, live on a touchscreen laptop', () => {

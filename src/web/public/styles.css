@@ -2373,6 +2373,19 @@ html[data-tab-orientation='vertical'].tab-rail-compact
     font-size: 0.6rem;
   }
 
+  /* Classic widens the label column for the long Antigravity names (.header-plan-usage:has([data-short])
+     further down); the two-letter short form fits the default column, so it goes back to 46px here.
+     Compact and Tiles keep their width: auto. */
+  html:is([data-header-density='dense'], [data-header-density='tiny']):not([data-header-stats='compact']):not(
+      [data-header-stats='tiles']
+    ):not([data-tab-orientation='vertical']):not([data-session-list='sidebar'])
+    body:not(.solo-mode)
+    .header-plan-usage
+    .pu-provider {
+    width: 46px;
+    flex: 0 0 46px;
+  }
+
   /* Rings-only is a Compact-style reading: the other styles have no rings, so they keep their values. */
   html[data-header-stats='compact'][data-header-density='tiny']:not([data-tab-orientation='vertical']):not(
       [data-session-list='sidebar']
@@ -2963,9 +2976,9 @@ html[data-header-stats] .header-system-stats .stat-item[hidden] {
 /* Split-pane hard desktop gate, independent of the showSplitButton setting:
    two 240px min-width panes plus the divider need ~486px, the divider has no
    touch handlers, and mobile.css only loads up to 1023px so it cannot cover
-   the 1024-1179px tablet range on its own. Same threshold and reasoning as
-   HOME_SESSIONS_MIN_WIDTH (home-sessions.js) / SPLIT_PANE_MIN_WIDTH
-   (constants.js) — keep the three in sync. */
+   the 1024-1179px tablet range on its own. Same threshold as
+   SPLIT_PANE_MIN_WIDTH (constants.js), the JS check behind both buttons;
+   keep the two in sync. */
 @media (max-width: 1179px) {
   .btn-icon-header.btn-split,
   .btn-icon-header.btn-tile-grid {
@@ -13618,6 +13631,17 @@ html:is([data-skin="paper-gray"], [data-skin="solarized-light"], [data-skin="cat
   text-transform: uppercase;
   letter-spacing: 0.04em;
 }
+/* Classic stacks provider rows vertically so a fixed label column aligns the 5h
+   values; widen it when an Antigravity row is present so the longer labels do
+   not overflow onto 5h (compact/tiles override to width: auto below). */
+.header-plan-usage:has([data-short='AG']) .pu-provider {
+  width: 64px;
+  flex: 0 0 64px;
+}
+.header-plan-usage:has([data-short='AC']) .pu-provider {
+  width: 88px;
+  flex: 0 0 88px;
+}
 .header-plan-usage .pu-windows {
   display: inline-flex;
   align-items: baseline;
@@ -16716,12 +16740,13 @@ html:not([data-skin="og"]) {
 /* ══════════════════════════════════════════════════════════════════════════
    Home screen: open tabs docked down the left edge (home-sessions.js)
 
-   The welcome content is 560px wide and centered, so this rail lives in dead
-   space. It is `position: absolute` precisely so that stays true: the centered
-   content does not move by a pixel whether the rail renders or not. That in
-   turn is why the width gate below has to exist — in a narrow window there is
-   no gutter to sit in, and an absolute box would simply overlap the search
-   panel. JS gates on the same 1180px so the two can never disagree.
+   The welcome content is 560px wide and centered, so at 1180px and up this
+   rail lives in dead space. It is `position: absolute` there precisely so that
+   stays true: the centered content does not move by a pixel whether the rail
+   renders or not. A narrower window has no gutter to sit in, where an absolute
+   box would overlap the search panel, so the media queries below put the list
+   in normal flow instead (two columns at 860-1179px, stacked at 859px and
+   below). There is no JS width gate (#888).
 
    It is FLUSH to the left edge and FULL HEIGHT on purpose: a floating, vertically
    centered card in the middle of the gutter reads as debris, a docked rail with
@@ -16731,6 +16756,8 @@ html:not([data-skin="og"]) {
    child sizes in `em`. Widen the window and the whole rail grows with it instead
    of leaving 12px type stranded on a 2560px display. Do not reintroduce `rem`
    or fixed px sizes for type/spacing here; that is what breaks the scaling.
+   The one px value is the stacked rows' `min-height: 44px`, a touch-target
+   floor rather than type or spacing.
 
    The working dot is the phone's, exactly: pulsing green ringed by the very
    same `tab-load-spin` a tab shows while it loads (reused from above, never
@@ -16746,17 +16773,18 @@ html:not([data-skin="og"]) {
   flex-direction: column;
   gap: 0.9em;
   /* Ramps with the viewport, floored so it still clears the centered content at
-     the 1180px gate and capped so it never becomes the main event. The gutter is
-     (100vw - 560px) / 2, so 25vw is the widest ramp that still fits INSIDE it at
-     the gate (295px of 310px) — and it has to be this wide, because a row now
-     carries the full session name and the created/active stamps beside the
-     status pill, none of which may ellipsize. */
+     1180px (the narrowest absolute layout) and capped so it never becomes the
+     main event. The gutter is (100vw - 560px) / 2, so 25vw is the widest ramp
+     that still fits INSIDE it at 1180px (295px of 310px), and it has to be this
+     wide, because a row now carries the full session name and the
+     created/active stamps beside the status pill, none of which may
+     ellipsize. */
   width: clamp(250px, 25vw, 430px);
   padding: 1.5em 1.1em;
   /* Fades out to the right instead of ending on a rule: a hard separator drew a
      line down the middle of an otherwise open home screen. */
   background: linear-gradient(90deg, color-mix(in srgb, var(--bg-card) 65%, transparent) 0%, transparent 100%);
-  /* The single scale knob: ~12px at the gate, ~17px on a 2560px display. */
+  /* The single scale knob: ~12px at 1180px, ~17px on a 2560px display. */
   font-size: clamp(12.2px, calc(8px + 0.35vw), 17px);
   text-align: left;
   z-index: 1;
@@ -16772,11 +16800,74 @@ html[data-tab-orientation='vertical'] .home-sessions {
   display: none !important;
 }
 
-/* Belt and braces with shouldShowHomeSessions(): a resize that outruns the
-   matchMedia listener must never leave the column overlapping the content. */
-@media (max-width: 1179px) {
-  .home-sessions {
-    display: none !important;
+/* Below 1180px the left gutter is too narrow for an absolutely positioned rail
+   beside centered `.welcome-content`. Switch `.home-sessions` into normal flow
+   instead of hiding it, so unfolded foldables (e.g. Find N5, Galaxy Fold,
+   iPhone Duo), tablets, and half-screen desktop windows still see live
+   sessions on Home. Scoped to `:has(> .home-sessions:not([hidden]))` so an
+   empty Home screen keeps `.welcome-content` dead center. */
+@media (max-width: 1179px) and (min-width: 860px) {
+  .welcome-overlay:has(> .home-sessions:not([hidden])) {
+    justify-content: flex-start;
+    align-items: stretch;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions {
+    position: static;
+    box-sizing: border-box;
+    flex: 0 0 clamp(250px, 32vw, 360px);
+    width: clamp(250px, 32vw, 360px);
+    height: 100%;
+    border-right: 1px solid var(--border);
+    font-size: clamp(12.2px, calc(10px + 0.25vw), 14px);
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .welcome-content {
+    flex: 1 1 0;
+    min-width: 0;
+    margin: auto;
+  }
+}
+
+@media (max-width: 859px) {
+  .welcome-overlay:has(> .home-sessions:not([hidden])) {
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions {
+    position: static;
+    box-sizing: border-box;
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 560px;
+    padding: 1.1em 1em 0.4em;
+    background: none;
+    font-size: 13.5px;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions .home-sessions-list {
+    flex: none;
+    overflow-y: visible;
+    padding-bottom: 0.25em;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .home-sessions .home-sessions-row {
+    min-height: 44px;
+    padding: 0.65em 0.85em;
+  }
+
+  .welcome-overlay:has(> .home-sessions:not([hidden])) > .welcome-content {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 560px;
+    max-height: none;
+    overflow-y: visible;
+    padding: 1rem 1.25rem calc(2rem + var(--safe-area-bottom));
   }
 }
 
