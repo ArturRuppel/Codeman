@@ -15,6 +15,21 @@ describe('Antigravity chat composer proof', () => {
       text: 'Reply with mango.', idle: true, width: 62,
     });
   });
+  it('handles the reset in the live tmux footer without losing the exact draft check', () => {
+    const border = '\x1b[90m' + '─'.repeat(119);
+    const footer = (hint: string) => hint + '\x1b[39m' + ' '.repeat(89) + model;
+    const frame = (draft: string, hint: string) =>
+      [border, '\x1b[94m>' + (draft ? ' ' + draft : ''), border, footer(hint), '', ''].join('\n');
+    expect(readAntigravityChatComposer(frame('', '? for shortcuts'))).toMatchObject({
+      text: '', idle: true, width: 119,
+    });
+    expect(readAntigravityChatComposer(frame('Short test message', ''))).toMatchObject({
+      text: 'Short test message', idle: true, width: 119,
+    });
+    expect(readAntigravityChatComposer(frame('', 'esc to cancel'))).toBeNull();
+    expect(readAntigravityChatComposer(frame('existing draft', '? for shortcuts'))).toBeNull();
+    expect(readAntigravityChatComposer(frame('', '? for shortcuts').replace(' · ', ' '))).toBeNull();
+  });
   it('does not send into busy, wrapped, obscured, or unstylized composers', () => {
     expect(readAntigravityChatComposer(pane(['>'], 'esc to cancel'))).toBeNull();
     expect(readAntigravityChatComposer(pane(['> a', '  b'], ''))).toBeNull();

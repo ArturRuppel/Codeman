@@ -3,7 +3,12 @@ import { stripAnsi } from './regex-patterns.js';
 
 // agy 1.5.x: top rule, single prompt row, bottom rule, and dim model footer.
 const RULE = /^─{24,}$/;
-const FOOTER = /^(\? for shortcuts)? +\x1b\[2m[^\x1b\r\n]+ · [^\x1b\r\n]+(?:\x1b\[0m)?$/;
+// tmux may emit a reset between the shortcut text and the blank columns
+// when the preceding border or prompt is colored (for example SGR 39 on
+// agy 1.5.32 with a truecolor terminal). Keep requiring the dim model label:
+// accept only these neutral resets in the left/padding area, not new text.
+const FOOTER =
+  /^(\? for shortcuts)?(?:\x1b\[(?:0|39|49)m)* +(?:\x1b\[(?:0|39|49)m)*\x1b\[2m[^\x1b\r\n]+ · [^\x1b\r\n]+(?:\x1b\[0m)?$/;
 
 export function readAntigravityChatComposer(screen: string) {
   const styled = screen.split('\n');
