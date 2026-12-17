@@ -24724,3 +24724,46 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
   overflow: auto;
   overscroll-behavior: contain;
 }
+
+.chat-view-history-tools {
+  display: flex;
+  gap: 6px;
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-start: 18px;
+}
+
+.chat-view-history-tools > .chat-view-btn {
+  position: static;
+  min-height: 34px;
+  background: var(--floating-bg);
+}
+
+.chat-view-history-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-block-start: 1px solid var(--border);
+}
+
+.chat-view-history-picker[hidden],
+.chat-view-history-tools > [hidden],
+.chat-view-history-picker > [hidden] {
+  display: none;
+}
+
+.chat-view-history-picker p {
+  margin: 0;
+}
+
+.chat-view-history-select {
+  flex: 1 1 240px;
+  min-width: 0;
+  min-height: 36px;
+  background: var(--floating-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}

@@ -16,6 +16,7 @@ import { finished } from 'node:stream/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { performance } from 'node:perf_hooks';
+import { Worker } from 'node:worker_threads';
 import {
   ApiErrorCode,
   createErrorResponse,
@@ -234,6 +235,7 @@ import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
 import { readCodexChatHistory } from '../codex-chat-history.js';
 import type { ChatToolCall } from '../chat-tool-history.js';
+import { validSavedConversationId, type SavedAgentRequest } from '../agent-saved-history.js';
 
 // Path to linked-cases registry (same file used by case-routes resolveCasePath)
 const LINKED_CASES_FILE = dataPath('linked-cases.json');
@@ -3326,6 +3328,67 @@ export function registerSessionRoutes(
   };
   ctx.lastResponseFor = lastResponseFor;
 
+  function supportsSavedAgentHistory(session: Session) {
+    // These stores belong to the account running Codeman, not a Codeman
+    // multi-user tenant. Never infer ownership from a shared directory.
+    return !isMultiUserMode() && !session.isAdopted && !session.remote && !session.docker &&
+      (session.mode === 'opencode' || session.mode === 'antigravity');
+  }
+
+  let savedHistoryWorkers = 0;
+  async function getSavedAgentHistory(query: SavedAgentRequest) {
+    if (savedHistoryWorkers >= 2) throw new Error('Saved history readers busy');
+    savedHistoryWorkers++;
+    try {
+      return await new Promise<unknown>((resolve, reject) => {
+        const worker = new Worker(new URL('../agent-saved-history-worker.js', import.meta.url), { workerData: query });
+        const timer = setTimeout(() => {
+          void worker.terminate();
+          reject(new Error('Saved history read timed out'));
+        }, 12_000);
+        worker.once('message', (message) => {
+          clearTimeout(timer);
+          if (message.failed) reject(new Error('Saved history unavailable'));
+          else resolve(message.result);
+        });
+        worker.once('error', (error) => {
+          clearTimeout(timer);
+          reject(error);
+        });
+        worker.once('exit', () => {
+          clearTimeout(timer);
+          reject(new Error('Saved history worker exited'));
+        });
+      });
+    } finally {
+      savedHistoryWorkers--;
+    }
+  }
+
+  app.get('/api/sessions/:id/saved-agent-history', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    if (!supportsSavedAgentHistory(session)) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
+    const query = req.query as { conversationId?: string; toolId?: string };
+    const mode = session.mode as SavedAgentRequest['mode'];
+    if ((query.conversationId !== undefined && (typeof query.conversationId !== 'string' || !validSavedConversationId(mode, query.conversationId))) ||
+      (query.toolId !== undefined && (!query.conversationId || typeof query.toolId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(query.toolId)))) {
+      return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
+    }
+    try {
+      const result = await getSavedAgentHistory({
+        mode,
+        workingDir: session.workingDir,
+        conversationId: query.conversationId,
+        toolId: query.toolId,
+      });
+      if (!result) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Saved conversation not found in this workspace.'));
+      return result;
+    } catch {
+      return reply.code(503).send(createErrorResponse(ApiErrorCode.OPERATION_FAILED, 'Saved history could not be read.'));
+    }
+  });
+
   app.get('/api/sessions/:id/last-response', async (req, reply) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
@@ -3340,7 +3403,7 @@ export function registerSessionRoutes(
       const screen =
         supported && !session.isAdopted && session.muxName ? ctx.mux.capturePaneText?.(session.muxName) : null;
       const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
-      return { text: getLastTranscriptResponse(messages), timestamp: '', messages };
+      return { text: getLastTranscriptResponse(messages), timestamp: '', messages, ...(supportsSavedAgentHistory(session) && { savedHistory: true }) };
     }
     return lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);
   });

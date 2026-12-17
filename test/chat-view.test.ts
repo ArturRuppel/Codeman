@@ -383,7 +383,7 @@ describe('chat view module', () => {
     }
   });
 
-  it('reveals tool rows in place and loads details as literal text only when expanded', async () => {
+  it('shows collapsed tool rows by default and loads literal details only when expanded', async () => {
     const { dom, app } = loadModule();
     app._apiJson.mockResolvedValueOnce({
       messages: [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'done' }],
@@ -396,8 +396,7 @@ describe('chat view module', () => {
       await settle();
       const toggle = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-tools-toggle')!;
       expect(toggle.hidden).toBe(false);
-      expect(app._chatView.thread.querySelector('details')).toBeNull();
-      toggle.click();
+      expect(toggle.textContent).toBe('Hide tool calls');
       const row = app._chatView.thread.children[1] as HTMLDetailsElement;
       expect(row.tagName).toBe('DETAILS');
       expect(row.open).toBe(false);
@@ -408,7 +407,47 @@ describe('chat view module', () => {
       expect(row.textContent).toContain('<img src=x>');
       expect(row.querySelector('img')).toBeNull();
       toggle.click();
+      expect(toggle.textContent).toBe('Show tool calls');
       expect(app._chatView.thread.querySelector('details')).toBeNull();
+      toggle.click();
+      expect(app._chatView.thread.querySelector('details')).not.toBeNull();
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it.each(['opencode', 'antigravity'])('opens %s saved history without writing to the live pane', async (mode) => {
+    const { dom, win, app } = loadModule();
+    win.__codemanChatPreviewModes = [mode];
+    app.sessions.get('s4')!.mode = mode;
+    app.activeSessionId = 's4';
+    const id = mode === 'opencode' ? 'ses_test' : 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    app._apiJson
+      .mockResolvedValueOnce({ messages: [{ role: 'assistant', text: 'live preview' }], savedHistory: true })
+      .mockResolvedValueOnce({ conversations: [{ id, title: 'Saved fixture' }] })
+      .mockResolvedValueOnce({ messages: [{ role: 'user', text: 'saved prompt' }], tools: [{ id: 'tool-1', name: 'Read', status: 'done', at: 1 }] })
+      .mockResolvedValueOnce({ messages: [{ role: 'assistant', text: 'back to live' }], savedHistory: true });
+    app.setChatViewMode('s4', 'chat');
+    try {
+      await settle();
+      const button = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-history-tools button')!;
+      expect(button.hidden).toBe(false);
+      button.click();
+      await settle();
+      expect(app._chatView.root.querySelector('select')?.textContent).toContain('Saved fixture');
+      app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-history-picker button')!.click();
+      await settle();
+      expect(app._chatView.thread.textContent).toContain('saved prompt');
+      expect(app._chatView.thread.querySelector('details')).not.toBeNull();
+      expect(app._chatView.root.querySelector('form')?.hidden).toBe(true);
+      app._chatView.input.value = 'do not send';
+      await app._chatViewSend();
+      expect(app._api).not.toHaveBeenCalled();
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/saved-agent-history?conversationId=' + id);
+      button.click();
+      await settle();
+      expect(app._chatView.thread.textContent).toContain('back to live');
+      expect(app._chatView.root.querySelector('form')?.hidden).toBe(false);
     } finally {
       dom.window.close();
     }
