@@ -76,6 +76,7 @@ import { resolveAndClaimOmpSessionId } from './utils/omp-session-resolver.js';
 import { claudeTranscriptExists } from './utils/claude-transcript.js';
 import { probePathKind } from './utils/bounded-path-probe.js';
 import { acceptsOpenCodeChatPrompt, readOpenCodeChatComposer } from './utils/opencode-chat-pane.js';
+import { acceptsAntigravityChatPrompt, readAntigravityChatComposer } from './utils/antigravity-chat-pane.js';
 import type { LiveWorktree } from './live-worktree.js';
 import { PATH_PROBE_TIMEOUT_MS, WORKSPACE_REALPATH_RETRY_MS } from './config/path-probe.js';
 import { matchesPattern } from './config/cli-registry/patterns.js';
@@ -5228,13 +5229,13 @@ export class Session extends EventEmitter {
         };
   }
   /**
-   * Submit one short OpenCode prompt only if the empty normal composer is
+   * Submit one short pane-backed chat prompt only if the empty composer is
    * visible, then verify the exact staged draft again before sending Enter.
    * Any uncertain state is left for the owner to inspect in Terminal.
    */
-  async submitOpenCodeChatPrompt(text: string): Promise<'sent' | 'not-ready' | 'cannot-fit' | 'inspect-draft'> {
+  async submitPaneChatPrompt(mode: 'opencode' | 'antigravity', text: string): Promise<'sent' | 'not-ready' | 'cannot-fit' | 'inspect-draft'> {
     if (
-      this.mode !== 'opencode' ||
+      this.mode !== mode ||
       this.remote ||
       this.docker ||
       this._adopt ||
@@ -5248,6 +5249,8 @@ export class Session extends EventEmitter {
     const pane = this._muxSession.muxName;
     const generation = this.guardedInputGeneration;
     const rev = this._guardedInputRevision;
+    const readComposer = mode === 'antigravity' ? readAntigravityChatComposer : readOpenCodeChatComposer;
+    const acceptsPrompt = mode === 'antigravity' ? acceptsAntigravityChatPrompt : acceptsOpenCodeChatPrompt;
     const read = () => {
       if (
         this._isStopped ||
@@ -5258,11 +5261,11 @@ export class Session extends EventEmitter {
         this._guardedInputRevision !== rev
       )
         return null;
-      return readOpenCodeChatComposer(mux.capturePaneText?.(pane, undefined, { styles: true }) ?? '');
+      return readComposer(mux.capturePaneText?.(pane, undefined, { styles: true }) ?? '');
     };
     const initial = read();
     if (!initial?.idle || initial.text) return 'not-ready';
-    if (!acceptsOpenCodeChatPrompt(text, initial.width)) return 'cannot-fit';
+    if (!acceptsPrompt(text, initial.width)) return 'cannot-fit';
     const matches = (expected: string) => {
       const current = read();
       return (

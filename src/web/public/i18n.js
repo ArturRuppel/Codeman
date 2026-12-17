@@ -242,9 +242,9 @@
     'No messages yet. Send a prompt to start.': '还没有消息。发送提示词开始。',
     'Message may not have been sent. Check the connection and the conversation before sending it again.':
       '消息可能未发送。请先检查连接和对话，再重新发送。',
-    'OpenCode preview shows the visible pane. Use Terminal for long messages, attachments, and dialogs.':
-      'OpenCode 预览显示当前窗格。长消息、附件和对话框请使用终端。',
-    'Use Terminal for multiline OpenCode messages.': '多行 OpenCode 消息请使用终端。',
+    'This chat shows the visible pane. Use Terminal for long messages, attachments, and dialogs.':
+      '此聊天显示当前窗格。长消息、附件和对话框请使用终端。',
+    'Use Terminal for multiline messages in this chat.': '此聊天的多行消息请使用终端。',
     'Jump to latest': '跳到最新消息',
     'Preview of the visible pane. Use Terminal to send messages or see more.': '当前窗格预览。使用终端发送消息或查看更多。',
     'No conversation is visible in the pane.': '当前窗格中没有可见对话。',

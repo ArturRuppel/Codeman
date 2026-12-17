@@ -291,7 +291,7 @@ describe('chat view module', () => {
     const { dom, win, app } = loadModule({ messages: [[{ role: 'assistant', text: 'Visible reply' }]] });
     win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
     app.sessions.get('s4')!.mode = mode;
-    if (mode === 'opencode') app.sessions.get('s4')!.remote = { hostId: 'remote' };
+    app.sessions.get('s4')!.remote = { hostId: 'remote' };
     app.activeSessionId = 's4';
     app.onChatViewActiveSession('s4');
     app.setChatViewMode('s4', 'chat');
@@ -339,22 +339,23 @@ describe('chat view module', () => {
     }
   });
 
-  it('can send a short prompt from the empty local OpenCode view', async () => {
+  it.each(['opencode', 'antigravity'])('can send a short prompt from local %s', async (mode) => {
     const { dom, win, app } = loadModule();
-    win.__codemanChatPreviewModes = ['opencode'];
-    app.sessions.get('s4')!.mode = 'opencode';
+    win.__codemanChatPreviewModes = [mode];
+    app.sessions.get('s4')!.mode = mode;
     app.activeSessionId = 's4';
     app.onChatViewActiveSession('s4');
     app.setChatViewMode('s4', 'chat');
     try {
       await settle();
       expect(app._chatView.root.querySelector<HTMLFormElement>('form')!.hidden).toBe(false);
-      app._chatView.input.value = 'Hello OpenCode';
+      expect(app._chatView.attachBtn.hidden).toBe(true);
+      app._chatView.input.value = 'Hello agent';
       await app._chatViewSend();
       expect(app._api).toHaveBeenCalledWith(
         '/api/sessions/s4/input',
         expect.objectContaining({
-          body: expect.objectContaining({ openCodeChat: true, input: 'Hello OpenCode\r' }),
+          body: expect.objectContaining({ paneChat: mode, input: 'Hello agent\r' }),
         })
       );
     } finally {

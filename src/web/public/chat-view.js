@@ -7,7 +7,7 @@
  * by a view switch) and draws the conversation from the session's transcript.
  *
  * - Supported modes come from the server. Claude and Codex render structured messages;
- *   OpenCode and Antigravity can show a read-only preview of the visible pane.
+ *   OpenCode and Antigravity show a live preview of the visible pane.
  *   Adopted sessions and phones remain terminal-only.
  * - Which view a session shows: the per-device choice remembered for that session
  *   (`codeman:chatViewModes` in localStorage), else the per-device setting `chatViewDefault`
@@ -102,13 +102,14 @@ Object.assign(CodemanApp.prototype, {
     return window.__codemanChatPreviewModes?.includes(this.sessions?.get(sessionId)?.mode) === true;
   },
 
-  _chatViewIsOpenCodeComposer(sessionId) {
+  _chatViewPaneComposerMode(sessionId) {
     const session = this.sessions?.get(sessionId);
-    return session?.mode === 'opencode' && !session.remote && !session.docker && !session.adopt;
+    if (!session || session.remote || session.docker || session.adopt) return null;
+    return session.mode === 'opencode' || session.mode === 'antigravity' ? session.mode : null;
   },
 
   _chatViewCanCompose(sessionId) {
-    return !this._chatViewIsPreview(sessionId) || this._chatViewIsOpenCodeComposer(sessionId);
+    return !this._chatViewIsPreview(sessionId) || Boolean(this._chatViewPaneComposerMode(sessionId));
   },
 
   /** The per-device choice for each session, `{ [sessionId]: 'chat' | 'terminal' }`. */
@@ -710,12 +711,12 @@ Object.assign(CodemanApp.prototype, {
     }
 
     const preview = this._chatViewIsPreview(id);
-    const openCode = this._chatViewIsOpenCodeComposer(id);
+    const paneChat = this._chatViewPaneComposerMode(id);
     view.composer.hidden = !this._chatViewCanCompose(id);
-    view.attachBtn.hidden = openCode;
+    view.attachBtn.hidden = Boolean(paneChat);
     view.previewNotice.hidden = !preview;
-    view.previewNotice.textContent = this._chatViewT(openCode
-      ? 'OpenCode preview shows the visible pane. Use Terminal for long messages, attachments, and dialogs.'
+    view.previewNotice.textContent = this._chatViewT(paneChat
+      ? 'This chat shows the visible pane. Use Terminal for long messages, attachments, and dialogs.'
       : 'Preview of the visible pane. Use Terminal to send messages or see more.');
     if (previousId !== id) {
       view.latest.hidden = true;
@@ -906,7 +907,7 @@ Object.assign(CodemanApp.prototype, {
   _chatViewSyncComposer() {
     const view = this._chatView;
     if (!view) return;
-    view.stopBtn.hidden = this._chatViewIsOpenCodeComposer(view.sessionId) || !this._chatViewBusy(view.sessionId);
+    view.stopBtn.hidden = this._chatViewPaneComposerMode(view.sessionId) || !this._chatViewBusy(view.sessionId);
     const payload = window.CodemanChatView?.sendPayload(view.input.value);
     view.sendBtn.disabled =
       view.sending.has(view.sessionId) ||
@@ -1207,9 +1208,9 @@ Object.assign(CodemanApp.prototype, {
     const value = view.input.value;
     const payload = window.CodemanChatView?.sendPayload(value);
     if (!payload) return;
-    const openCode = this._chatViewIsOpenCodeComposer(sessionId);
-    if (openCode && payload.includes('\n')) {
-      this.showToast?.(this._chatViewT('Use Terminal for multiline OpenCode messages.'), 'warning');
+    const paneChat = this._chatViewPaneComposerMode(sessionId);
+    if (paneChat && payload.includes('\n')) {
+      this.showToast?.(this._chatViewT('Use Terminal for multiline messages in this chat.'), 'warning');
       return;
     }
     // A dialog in the pane would take the text and the Enter. The box keeps the message.
@@ -1255,7 +1256,7 @@ Object.assign(CodemanApp.prototype, {
         try {
           const res = await this._api(`/api/sessions/${encodeURIComponent(sessionId)}/input`, {
             method: 'POST',
-            body: { input: payload, useMux: true, clientId: this._chatViewClientId, seq, ...(openCode ? { openCodeChat: true } : {}) },
+            body: { input: payload, useMux: true, clientId: this._chatViewClientId, seq, ...(paneChat ? { paneChat } : {}) },
             signal: controller.signal,
           });
           if (res && res.ok) {

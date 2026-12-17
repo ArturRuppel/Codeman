@@ -2333,7 +2333,7 @@ export function registerSessionRoutes(
 
   app.post('/api/sessions/:id/input', async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { input, useMux, seq, clientId, wait, waitTimeout, openCodeChat } = parseBody(
+    const { input, useMux, seq, clientId, wait, waitTimeout, openCodeChat, paneChat } = parseBody(
       SessionInputWithLimitSchema,
       req.body
     );
@@ -2373,19 +2373,21 @@ export function registerSessionRoutes(
       return {};
     }
 
-    if (openCodeChat) {
+    const paneChatMode = paneChat ?? (openCodeChat ? 'opencode' : undefined);
+    if (paneChatMode) {
       // Chat input never falls back to raw terminal keystrokes, even on refusal.
       if (duplicate) return {};
       const prompt = inputStr.endsWith('\r') ? inputStr.slice(0, -1).trim() : '';
-      const result = await session.submitOpenCodeChatPrompt(prompt);
+      const result = await session.submitPaneChatPrompt(paneChatMode, prompt);
+      const agent = paneChatMode === 'antigravity' ? 'Antigravity' : 'OpenCode';
       if (result === 'sent') return {};
       if (tagged) session.forgetInputSeq(clientId as string, seq as number);
       const message =
         result === 'inspect-draft'
           ? 'Not confirmed. Check Terminal before trying again; the draft may be there.'
           : result === 'cannot-fit'
-            ? 'Use Terminal for long or multiline messages and commands.'
-            : 'OpenCode’s prompt is not empty and ready. Check Terminal before sending.';
+            ? 'Use Terminal for long or multiline messages, file mentions, and commands.'
+            : `${agent}’s prompt is not empty and ready. Check Terminal before sending.`;
       return reply.code(409).send(createErrorResponse(ApiErrorCode.CONFLICT, message));
     }
 

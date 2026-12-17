@@ -21,11 +21,14 @@ describe('read-only chat pane previews', () => {
 
   it('shows Antigravity conversation without the working indicator and composer', () => {
     const pane = `Welcome to Antigravity
+────────────────────────
 > What passed?
 All checks passed.
 ⣯  Generating...
+────────────────────────
 >
-? for shortcuts`;
+────────────────────────
+esc to cancel   Model · high`;
     expect(parseChatPanePreview(pane, 'antigravity').map(({ role, text }) => [role, text])).toEqual([
       ['user', 'What passed?'],
       ['assistant', 'All checks passed.'],

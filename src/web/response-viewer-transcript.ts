@@ -539,7 +539,7 @@ export function parseChatPanePreview(screen: string, mode: string): ResponseView
     if (composer < 0) return [];
     let body: string[] = [];
     for (const row of rows.slice(0, composer)) {
-      if (/^[⠀-⣿]  [A-Z].*(?:\.\.\.|…)$/.test(row)) continue;
+      if (/^─{24,}$/.test(row) || /^[⠀-⣿]  [A-Z].*(?:\.\.\.|…)$/.test(row)) continue;
       if (/^>\s+\S/.test(row)) {
         pushBlock(blocks, 'response', body);
         pushBlock(blocks, 'prompt', [row.replace(/^>\s+/, '')]);
