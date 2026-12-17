@@ -22,6 +22,13 @@
  *   Ctrl+C/D/Z/R/L/A/E/W/U/K reachable without a button per chord. It resets on
  *   use, on a second tap, on any other accessory key, on a session switch
  *   (refreshForActiveSession) and when the keyboard is dismissed (hide).
+ *   When the chat view shows on a touch-primary device, the bar swaps to a reduced
+ *   CHAT layout (marker class `chat-mode` on the bar) bound to the chat view's
+ *   message box (app._chatView.input): Esc goes to the pane via the chat view's
+ *   Stop route (app._chatViewStop), Tab and the Newline key edit the box, the
+ *   arrows move the caret. No ctrl row, no terminal-only keys. Resolved by
+ *   _resolveMode() reading app._chatViewShowing()/_chatViewTouchPrimary();
+ *   re-synced from chat-view.js via refreshForChatView().
  * - PathPicker (singleton object) — Lazy server-side file/folder browser shared
  *   by Link Existing and the extended mobile keyboard bar.
  *
@@ -880,6 +887,10 @@ const COMPOSER_PASTE_END = '\x1b[201~';
 // Accessory keys that act on the terminal and leave the keyboard up.
 const ACCESSORY_REFOCUS_ACTIONS = new Set(['scroll-up', 'scroll-down', 'arrow-left', 'arrow-right', 'tab', 'shift-tab', 'shift-left', 'shift-right', 'ctrl', 'ctrl-o', 'opt-enter', 'esc', 'effort-max', 'clear-input']);
 
+// Chat accessory keys (chat mode): they all keep the chat keyboard up, so no
+// press may move focus off the chat view's message box.
+const CHAT_ACCESSORY_ACTIONS = new Set(['chat-esc', 'chat-tab', 'chat-left', 'chat-up', 'chat-right', 'chat-down', 'chat-newline']);
+
 /**
  * KeyboardAccessoryBar - Quick action buttons shown above keyboard when typing.
  */
@@ -970,7 +981,34 @@ const KeyboardAccessoryBar = {
         </svg>
       </button>`,
 
-  /** HTML for extended mode: all keys including arrows, Tab, Esc, etc. */
+  /** HTML for chat mode: reduced bar over the chat view's message box, on a
+   *  touch-primary device only. Exactly Esc, Tab, the four arrows and a
+   *  Newline key: the terminal keys write into the pane, which the chat view
+   *  hides, so none of them here. */
+  _chatButtons: `
+      <button class="accessory-btn" data-action="chat-esc" title="Escape">Esc</button>
+      <button class="accessory-btn" data-action="chat-tab" title="Tab">Tab</button>
+      <button class="accessory-btn accessory-btn-arrow" data-action="chat-left" title="Arrow left">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <path d="M15 19l-7-7 7-7"/>
+        </svg>
+      </button>
+      <button class="accessory-btn accessory-btn-arrow" data-action="chat-up" title="Arrow up">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <path d="M5 15l7-7 7 7"/>
+        </svg>
+      </button>
+      <button class="accessory-btn accessory-btn-arrow" data-action="chat-down" title="Arrow down">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <path d="M19 9l-7 7-7-7"/>
+        </svg>
+      </button>
+      <button class="accessory-btn accessory-btn-arrow" data-action="chat-right" title="Arrow right">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
+          <path d="M9 5l7 7-7 7"/>
+        </svg>
+      </button>
+      <button class="accessory-btn" data-action="chat-newline" title="Newline">⏎</button>`,
   _extendedButtons: `
       <button class="accessory-btn accessory-btn-arrow" data-action="scroll-up" title="Arrow up">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
@@ -1045,6 +1083,7 @@ const KeyboardAccessoryBar = {
       if (!btn) return;
       const action = btn.dataset.action;
       if (ACCESSORY_REFOCUS_ACTIONS.has(action) ||
+          CHAT_ACCESSORY_ACTIONS.has(action) ||
           ((action === 'clear' || action === 'compact') && this._confirmAction !== action)) {
         e.preventDefault();
       }
@@ -1060,8 +1099,13 @@ const KeyboardAccessoryBar = {
       const action = btn.dataset.action;
       this.handleAction(action, btn);
 
-      // Refocus terminal so keyboard stays open (tap blurs terminal → keyboard dismisses → toolbar shifts)
-      if (ACCESSORY_REFOCUS_ACTIONS.has(action) ||
+      // Refocus so the keyboard stays up (tap blurs the focused field → keyboard dismisses → layout shifts).
+      if (this._isChatBarMode()) {
+        // Chat mode: the keyboard belongs to the chat view's message box, never
+        // to the terminal under the chat layer.
+        const view = app._chatView;
+        if (view && view.input && !view.composer?.hidden) view.input.focus({ preventScroll: true });
+      } else if (ACCESSORY_REFOCUS_ACTIONS.has(action) ||
           ((action === 'clear' || action === 'compact') && this._confirmAction)) {
         if (typeof app !== 'undefined' && app.terminal) {
           app.terminal.focus();
@@ -1101,7 +1145,16 @@ const KeyboardAccessoryBar = {
 
   /** Which layout the current state calls for. */
   _resolveMode() {
+    if (this._isChatBarMode()) return 'chat';
     return this._isShellSession() ? 'shell' : this._baseMode;
+  },
+
+  /** Chat mode: the chat view is showing on a touch-primary device (the phone
+   *  never shows the chat view, and a touchscreen laptop must keep today's
+   *  hidden bar). The state lives on the chat view itself, one source of truth. */
+  _isChatBarMode() {
+    if (typeof app === 'undefined') return false;
+    return app._chatViewShowing?.() === true && app._chatViewTouchPrimary?.() === true;
   },
 
   _isShellSession() {
@@ -1123,7 +1176,10 @@ const KeyboardAccessoryBar = {
     // the one holding the armed class is about to be replaced.
     this.clearCtrl();
     this.element.innerHTML =
-      mode === 'shell' ? this._shellButtons : mode === 'extended' ? this._extendedButtons : this._simpleButtons;
+      mode === 'shell' ? this._shellButtons : mode === 'extended' ? this._extendedButtons : mode === 'chat' ? this._chatButtons : this._simpleButtons;
+    // Marker for styles.css: a chat-mode bar stays visible over the chat view,
+    // where every other layout stays hidden.
+    this.element.classList.toggle('chat-mode', mode === 'chat');
     this._syncComposerDraftIndicator();
   },
 
@@ -1189,9 +1245,21 @@ const KeyboardAccessoryBar = {
   _confirmTimer: null,
   _confirmAction: null,
 
+  /** Re-resolve the layout after the chat view started or stopped showing. */
+  refreshForChatView() {
+    this._applyLayout(this._resolveMode());
+  },
+
   /** Handle accessory button actions */
   handleAction(action, btn) {
     if (typeof app === 'undefined') return;
+
+    // Chat accessory keys: they act on the chat view's message box, never on
+    // the pane (the chat view hides the terminal, its keys would write unseen).
+    if (CHAT_ACCESSORY_ACTIONS.has(action)) {
+      this.handleChatAction(action);
+      return;
+    }
 
     // Any key other than Ctrl itself spends the modifier. It is a one-shot for
     // the next TYPED character, so an accessory key tapped in between (Esc, an
@@ -1346,6 +1414,85 @@ const KeyboardAccessoryBar = {
       else app._prepareExternalInput?.(pane, reason);
     }
     return target;
+  },
+
+  /**
+   * Chat accessory keys (touch-primary chat view). Esc reuses the chat view's
+   * Stop route; Tab, the Newline key and the arrows edit the message box only.
+   * The click handler refocuses the message box, so no tap can hand the
+   * keyboard to the terminal under the chat layer.
+   */
+  handleChatAction(action) {
+    const view = app._chatView;
+    const input = view?.input;
+    if (!view || !input || view.root.hidden) return;
+    if (action === 'chat-esc') {
+      // The chat view Stop route: Esc reaches the pane as a bare key, through
+      // the same session-bound input path as _chatViewStop's interrupt.
+      const sessionId = view.sessionId;
+      if (!sessionId || app._chatViewCanCompose?.(sessionId) === false) return;
+      app._sendInputAsync(sessionId, '\x1b');
+      return;
+    }
+    if (action === 'chat-tab') {
+      this._chatViewInsert(input, '\t');
+      return;
+    }
+    if (action === 'chat-newline') {
+      this._chatViewInsert(input, '\n');
+      return;
+    }
+    if (action === 'chat-left' || action === 'chat-right') {
+      this._chatViewMoveCaret(input, action === 'chat-left' ? -1 : 1);
+      return;
+    }
+    if (action === 'chat-up' || action === 'chat-down') this._chatViewMoveLine(input, action === 'chat-down');
+  },
+
+  /** Insert text at the message box's selection (input event = autosize + draft). */
+  _chatViewInsert(input, text) {
+    const start = Number.isInteger(input.selectionStart) ? input.selectionStart : input.value.length;
+    const end = Number.isInteger(input.selectionEnd) ? input.selectionEnd : start;
+    input.setRangeText(text, start, end, 'end');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  },
+
+  /** Move the caret one character left/right, collapsing the selection first. */
+  _chatViewMoveCaret(input, delta) {
+    const value = input.value;
+    const pos = (delta < 0 ? input.selectionStart : input.selectionEnd) ?? value.length;
+    const next = Math.max(0, Math.min(value.length, pos + delta));
+    input.setSelectionRange(next, next);
+  },
+
+  /** Move the caret one rendered line up/down, keeping its column when possible. */
+  _chatViewMoveLine(input, down) {
+    const value = input.value;
+    const from = Number.isInteger(down ? input.selectionEnd : input.selectionStart)
+      ? (down ? input.selectionEnd : input.selectionStart)
+      : value.length;
+    const pos = Math.max(0, Math.min(from, value.length));
+    const lineStart = value.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
+    const lineEnd = value.indexOf('\n', pos);
+    if (down) {
+      if (lineEnd === -1) {
+        input.setSelectionRange(value.length, value.length);
+        return;
+      }
+      const col = pos - lineStart;
+      const nextEnd = value.indexOf('\n', lineEnd + 1);
+      const next = Math.min(nextEnd === -1 ? value.length : nextEnd, lineEnd + 1 + col);
+      input.setSelectionRange(next, next);
+      return;
+    }
+    if (lineStart === 0) {
+      input.setSelectionRange(0, 0);
+      return;
+    }
+    const col = pos - lineStart;
+    const prevEnd = lineStart - 1;
+    const prevStart = value.lastIndexOf('\n', Math.max(0, prevEnd - 1)) + 1;
+    input.setSelectionRange(Math.min(prevEnd, prevStart + col), Math.min(prevEnd, prevStart + col));
   },
 
   /** Send a slash command to the active session.

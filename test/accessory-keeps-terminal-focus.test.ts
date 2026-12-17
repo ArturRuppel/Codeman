@@ -75,6 +75,13 @@ describe('accessory keys keep the terminal focused on press', () => {
       'esc',
       'effort-max',
       'clear-input',
+      'chat-esc',
+      'chat-tab',
+      'chat-left',
+      'chat-up',
+      'chat-right',
+      'chat-down',
+      'chat-newline',
     ]) {
       expect(press(action), action).toBe(true);
     }

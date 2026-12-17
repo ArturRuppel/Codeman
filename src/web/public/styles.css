@@ -24562,8 +24562,11 @@ body.keyboard-visible .terminal-container .xterm-screen {
 }
 
 /* The keyboard accessory bar's keys write straight into the pane, which the chat
-   view hides, so the bar stays hidden while the chat view shows. */
-body.chat-view-showing .keyboard-accessory-bar.visible {
+   view hides, so the bar stays hidden while the chat view shows. Exception: the
+   bar's own chat mode (keyboard-accessory.js, marker .chat-mode) — on a
+   touch-primary device it swaps to a reduced set bound to the chat view's
+   message box, so it stays up over the chat view. */
+body.chat-view-showing .keyboard-accessory-bar.visible:not(.chat-mode) {
   display: none;
 }
 

@@ -842,7 +842,10 @@ Object.assign(CodemanApp.prototype, {
     view.root.hidden = !showChat;
     document.querySelector('.terminal-wrap')?.classList.toggle('chat-view-active', showChat);
     // styles.css hides the keyboard accessory bar while this is set: its keys write into the pane.
+    // The bar re-resolves itself: on a touch-primary device it becomes the reduced chat bar
+    // while the chat view shows, and falls back to the terminal bar when the chat hides.
     document.body.classList.toggle('chat-view-showing', showChat);
+    if (typeof KeyboardAccessoryBar !== 'undefined') KeyboardAccessoryBar.refreshForChatView();
     if (!showChat) {
       this._chatViewStopPolling(view);
       if (view.statusTimer) {
@@ -934,6 +937,7 @@ Object.assign(CodemanApp.prototype, {
     this._chatView.toggle.hidden = true;
     document.querySelector('.terminal-wrap')?.classList.remove('chat-view-active');
     document.body.classList.remove('chat-view-showing');
+    if (typeof KeyboardAccessoryBar !== 'undefined') KeyboardAccessoryBar.refreshForChatView();
   },
 
   /**
