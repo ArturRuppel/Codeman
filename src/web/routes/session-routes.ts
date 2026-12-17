@@ -232,6 +232,8 @@ import { readDeepSeekLastResponse } from '../../deepseek-transcript.js';
 import { appendClaudeCustomTitle } from '../../claude-session-title.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
+import { readCodexChatHistory } from '../codex-chat-history.js';
+import type { ChatToolCall } from '../chat-tool-history.js';
 
 // Path to linked-cases registry (same file used by case-routes resolveCasePath)
 const LINKED_CASES_FILE = dataPath('linked-cases.json');
@@ -3133,7 +3135,18 @@ export function registerSessionRoutes(
 
   // The body of GET /api/sessions/:id/last-response, so the Discord bridge reads the same transcript
   // the response viewer does (per-CLI reader, pane fallback) without a second copy of this logic.
-  const lastResponseFor = async (session: Session, context?: string) => {
+  function chatHistoryResult<T>(messages: T[], tools: ChatToolCall[], toolId?: string) {
+    if (toolId !== undefined) return { text: '', tool: tools.find((call) => call.id === toolId) ?? null };
+    return {
+      text: '',
+      messages,
+      tools: tools.map(({ id, name, at, status }) => ({ id, name, at, status })),
+      toolsSupported: true,
+    };
+  }
+
+  const lastResponseFor = async (session: Session, context?: string, toolId?: string) => {
+    const chatHistory = context === 'chat-history';
     // ⚠️ An adopted session has no transcript Codeman can name. Every reader below pairs one by
     // the id Codeman launched the CLI with or by the session's folder, and neither means anything
     // here: the CLI chose its own id, and the folder is the neutral `/tmp`, so the newest file for
@@ -3149,6 +3162,17 @@ export function registerSessionRoutes(
     // live in ~/.codex/sessions/**. Branch to a Codex-specific reader so the
     // response-viewer works for Codex panes too.
     if (getCli(session.mode)?.capabilities.transcript === 'codex-rollout') {
+      if (chatHistory && !session.remote && !session.docker) {
+        const file = await findActiveCodexFile(session, false);
+        if (file) {
+          const parsed = await readCodexChatHistory(file).catch(() => null);
+          if (parsed) return chatHistoryResult(parsed.messages, parsed.tools, toolId);
+        }
+        // Keep the legacy text-only behavior for older panes without an
+        // exact identity, but never expose tool data from a cwd guess.
+        if (toolId !== undefined) return { text: '', tool: null };
+        return await readCodexLastResponse(session, true);
+      }
       return await readCodexLastResponse(session, context === 'full');
     }
 
@@ -3220,7 +3244,7 @@ export function registerSessionRoutes(
     // `turn` is the brief view's context: the last ANSWERED turn's assistant
     // messages, so a multi-row answer is not reduced to its final row. `text`
     // stays the last assistant row in every mode (agent pollers hash it).
-    const wantsMessages = context === 'full' || context === 'turn';
+    const wantsMessages = context === 'full' || context === 'turn' || chatHistory;
 
     // Scan <config dir>/projects/*/ for the transcript file: the session's own Claude config
     // folder when it was relocated, else the server's, else ~/.claude.
@@ -3272,7 +3296,7 @@ export function registerSessionRoutes(
     // statusline report started or moved is never touched: the reported path stays the authority.
     // A remote session's file is not here. The reads above await, so the session may have been
     // deleted or detached meanwhile, and a watcher started for it then would never be stopped.
-    if (context === 'full' && !session.remote && ctx.sessions.get(session.id) === session) {
+    if ((context === 'full' || chatHistory) && !session.remote && ctx.sessions.get(session.id) === session) {
       const current = ctx.getTranscriptPath(session.id);
       if (current === null) {
         ctx.startTranscriptWatcher(session.id, transcript.path);
@@ -3292,17 +3316,24 @@ export function registerSessionRoutes(
       if (context === 'turn') {
         return { text: parsed.text, timestamp: parsed.timestamp, messages: selectLastAnsweredTurn(parsed.messages) };
       }
-      return wantsMessages ? parsed : { text: parsed.text, timestamp: parsed.timestamp };
+      if (chatHistory) return chatHistoryResult(parsed.messages, parsed.tools ?? [], toolId);
+      return wantsMessages
+        ? { text: parsed.text, timestamp: parsed.timestamp, messages: parsed.messages }
+        : { text: parsed.text, timestamp: parsed.timestamp };
     } catch {
       return wantsMessages ? { text: '', timestamp: '', messages: [] } : { text: '', timestamp: '' };
     }
   };
   ctx.lastResponseFor = lastResponseFor;
 
-  app.get('/api/sessions/:id/last-response', async (req) => {
+  app.get('/api/sessions/:id/last-response', async (req, reply) => {
     const { id } = req.params as { id: string };
     const session = findSessionOrFail(ctx, id, req);
-    const context = (req.query as { context?: string }).context;
+    const query = req.query as { context?: string; toolId?: string };
+    const context = query.context;
+    if (context === 'chat-history' && query.toolId !== undefined && (
+      typeof query.toolId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(query.toolId)
+    )) return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
     if (context === 'chat-preview') {
       // Only a live pane belonging to this session. Never infer a different session from cwd.
       const supported = session.mode === 'opencode' || session.mode === 'antigravity';
@@ -3311,7 +3342,7 @@ export function registerSessionRoutes(
       const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
       return { text: getLastTranscriptResponse(messages), timestamp: '', messages };
     }
-    return lastResponseFor(session, context);
+    return lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);
   });
 
   function isCodexInjectedContext(text: string): boolean {
@@ -3329,19 +3360,26 @@ export function registerSessionRoutes(
   // ── Codex response-viewer support ───────────────────────────────────────────────────────
   // Read the rollout's session_meta identity fields (plus turn_context cwd as
   // a fallback when the huge session_meta line got truncated by the head read).
-  function readCodexRolloutMeta(head: string): { cwd?: string; originator?: string } {
+  function readCodexRolloutMeta(head: string): { cwd?: string; originator?: string; subagent?: boolean } {
     let cwd: string | undefined;
     let originator: string | undefined;
+    let subagent = false;
     for (const line of head.split('\n')) {
       if (!line) continue;
       try {
         const entry = JSON.parse(line) as {
           type?: string;
-          payload?: { cwd?: string; originator?: string };
+          payload?: {
+            cwd?: string;
+            originator?: string;
+            thread_source?: string;
+            source?: { subagent?: unknown };
+          };
         };
         if (entry.type === 'session_meta') {
           cwd ??= entry.payload?.cwd;
           originator ??= entry.payload?.originator;
+          subagent = entry.payload?.thread_source === 'subagent' || !!entry.payload?.source?.subagent;
         } else if (entry.type === 'turn_context') {
           cwd ??= entry.payload?.cwd;
         }
@@ -3350,7 +3388,7 @@ export function registerSessionRoutes(
       }
       if (cwd && originator) break;
     }
-    return { cwd, originator };
+    return { cwd, originator, subagent };
   }
 
   // The pane's last Enter (Session.lastSubmitAt) correlated against
@@ -3425,7 +3463,7 @@ export function registerSessionRoutes(
     workingDir: string;
     lastSubmitAt?: number;
     codexConfig?: { resumeSessionId?: string };
-  }): Promise<string | null> {
+  }, allowCwdFallback = true): Promise<string | null> {
     const codexHome = process.env.CODEX_HOME || join(process.env.HOME || '/tmp', '.codex');
     const sessionsDir = join(codexHome, 'sessions');
 
@@ -3453,7 +3491,7 @@ export function registerSessionRoutes(
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const historyThreadId = await resolveCodexThreadFromHistory(session, codexHome);
-    if (historyThreadId) {
+    if (historyThreadId && allowCwdFallback) {
       const hit = files.find((f) => basename(f.path).endsWith(`-${historyThreadId}.jsonl`));
       if (hit) return hit.path;
     }
@@ -3477,9 +3515,13 @@ export function registerSessionRoutes(
     for (const f of files) {
       if (idMatch && f.mtimeMs < idMatch.mtimeMs) break;
       const meta = await readCodexRolloutMetaCached(f.path, headBuf);
-      if (!meta) continue;
-      if (meta.originator === originator) return f.path; // newest-first → first hit wins
+      if (!meta || meta.subagent) continue;
+      if (meta.originator === originator) {
+        return !allowCwdFallback && historyThreadId && !basename(f.path).endsWith('-' + historyThreadId + '.jsonl')
+          ? null : f.path;
+      }
       if (
+        allowCwdFallback &&
         !cwdFallback &&
         !idMatch &&
         meta.cwd?.toLowerCase() === wantCwd &&
@@ -3490,6 +3532,10 @@ export function registerSessionRoutes(
       }
     }
 
+    if (!allowCwdFallback && idMatch) {
+      const match = await readCodexRolloutMetaCached(idMatch.path, headBuf);
+      if (!match || match.subagent || (historyThreadId && historyThreadId !== resumeId)) return null;
+    }
     return idMatch?.path ?? cwdFallback?.path ?? null;
   }
 
@@ -3497,11 +3543,11 @@ export function registerSessionRoutes(
   // rewritten (verified: resume appends without touching it), so the parsed
   // identity of a given path can be cached forever. This turns the per-request
   // scan into stat calls plus head reads for new files only.
-  const codexRolloutMetaCache = new LRUMap<string, { cwd?: string; originator?: string }>({ maxSize: 4096 });
+  const codexRolloutMetaCache = new LRUMap<string, { cwd?: string; originator?: string; subagent?: boolean }>({ maxSize: 4096 });
   async function readCodexRolloutMetaCached(
     filePath: string,
     headBuf: Buffer
-  ): Promise<{ cwd?: string; originator?: string } | null> {
+  ): Promise<{ cwd?: string; originator?: string; subagent?: boolean } | null> {
     const cached = codexRolloutMetaCache.get(filePath);
     if (cached) return cached;
     const head = await readFileHead(filePath, headBuf);

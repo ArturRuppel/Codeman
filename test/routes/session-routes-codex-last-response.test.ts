@@ -151,6 +151,43 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     await harness.app.close();
   });
 
+  it('interleaves verified Codex calls with deduplicated chat and serves details separately', async () => {
+    writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
+      sessionMeta(workdir, 'codeman_' + session.id),
+      legacyUserMsg('say hi'),
+      eventUserMsg('say hi'),
+      { type: 'response_item', payload: { type: 'function_call', name: 'example', call_id: 'call_1', arguments: '{"x": 1}' } },
+      { type: 'response_item', payload: { type: 'function_call_output', call_id: 'call_1', output: 'the recorded output' } },
+      assistantMsg('hi'),
+    ], BASE_MTIME);
+    // A subagent can inherit the same originator but is not the pane's thread.
+    writeRollout('rollout-fixture-' + UUID_B + '.jsonl', [
+      { type: 'session_meta', payload: { cwd: workdir, originator: 'codeman_' + session.id, thread_source: 'subagent' } },
+      assistantMsg('not the pane'),
+    ], BASE_MTIME + 100);
+    const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
+    const view = await harness.app.inject({ method: 'GET', url });
+    expect(view.json().data.messages.map((m: { text: string }) => m.text)).toEqual(['say hi', 'hi']);
+    expect(view.json().data.tools).toEqual([{ id: 'call_1', name: 'example', at: 1, status: 'done' }]);
+    expect(view.body).not.toContain('the recorded output');
+    const details = await harness.app.inject({ method: 'GET', url: url + '&toolId=call_1' });
+    expect(details.json().data.tool.output).toBe('the recorded output');
+    expect((await harness.app.inject({ method: 'GET', url: url + '&toolId=..%2Fsecret' })).statusCode).toBe(400);
+  });
+
+  it('does not disclose Codex tool data based on a working directory match alone', async () => {
+    writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
+      sessionMeta(workdir, 'codex-tui'),
+      { type: 'response_item', payload: { type: 'function_call', name: 'secret', call_id: 'call_other', arguments: 'not this pane' } },
+      assistantMsg('legacy text'),
+    ], BASE_MTIME);
+    const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
+    const view = await harness.app.inject({ method: 'GET', url });
+    expect(view.json().data.tools).toBeUndefined();
+    const details = await harness.app.inject({ method: 'GET', url: url + '&toolId=call_other' });
+    expect(details.json().data.tool).toBeNull();
+  });
+
   // ── Locator: originator vs cwd fallback ─────────────────────────────────
 
   it('originator match beats the cwd+mtime fallback when two panes share a dir', async () => {

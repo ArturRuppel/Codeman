@@ -270,7 +270,7 @@ describe('chat view module', () => {
     app.setChatViewMode('s4', 'chat');
     try {
       await settle();
-      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/last-response?context=full');
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s4/last-response?context=chat-history');
       expect(app._chatView.thread.textContent).toContain('Ready to help.');
       app._chatView.input.value = 'Show me the diff';
       await app._chatViewSend();
@@ -358,6 +358,57 @@ describe('chat view module', () => {
           body: expect.objectContaining({ paneChat: mode, input: 'Hello agent\r' }),
         })
       );
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('loads earlier messages through the beginning of a long history', async () => {
+    const messages = Array.from({ length: 141 }, (_, i) => ({ role: 'user', text: 'message ' + i }));
+    const { dom, app } = loadModule({ messages: [messages] });
+    app.setChatViewMode('s1', 'chat');
+    try {
+      await settle();
+      const older = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-older')!;
+      expect(app._chatView.thread.childElementCount).toBe(60);
+      expect(app._chatView.thread.lastElementChild?.textContent).toContain('message 140');
+      older.click();
+      expect(app._chatView.thread.childElementCount).toBe(120);
+      older.click();
+      expect(app._chatView.thread.firstElementChild?.textContent).toContain('message 0');
+      expect(app._chatView.thread.childElementCount).toBe(141);
+      expect(older.hidden).toBe(true);
+    } finally {
+      dom.window.close();
+    }
+  });
+
+  it('reveals tool rows in place and loads details as literal text only when expanded', async () => {
+    const { dom, app } = loadModule();
+    app._apiJson.mockResolvedValueOnce({
+      messages: [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'done' }],
+      tools: [{ id: 'tool-1', name: 'Read', at: 1, status: 'done' }],
+      toolsSupported: true,
+    });
+    app._apiJson.mockResolvedValueOnce({ tool: { input: '{ path: "notes.md" }', output: '<img src=x>' } });
+    app.setChatViewMode('s1', 'chat');
+    try {
+      await settle();
+      const toggle = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-tools-toggle')!;
+      expect(toggle.hidden).toBe(false);
+      expect(app._chatView.thread.querySelector('details')).toBeNull();
+      toggle.click();
+      const row = app._chatView.thread.children[1] as HTMLDetailsElement;
+      expect(row.tagName).toBe('DETAILS');
+      expect(row.open).toBe(false);
+      expect(app._apiJson).toHaveBeenCalledTimes(1);
+      row.open = true;
+      await settle();
+      expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s1/last-response?context=chat-history&toolId=tool-1');
+      expect(row.textContent).toContain('<img src=x>');
+      expect(row.querySelector('img')).toBeNull();
+      toggle.click();
+      expect(app._chatView.thread.querySelector('details')).toBeNull();
     } finally {
       dom.window.close();
     }
@@ -488,7 +539,7 @@ describe('chat view module', () => {
     // The terminal stays in the DOM underneath: nothing is removed or resized.
     expect(win.document.getElementById('terminalContainer')).not.toBeNull();
     expect(win.document.querySelector('.terminal-wrap')!.classList.contains('chat-view-active')).toBe(true);
-    expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s1/last-response?context=full');
+    expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/s1/last-response?context=chat-history');
     expect(JSON.parse(win.localStorage.getItem('codeman:chatViewModes')!)).toEqual({ s1: 'chat' });
 
     // The per-session turn state goes with the session too.

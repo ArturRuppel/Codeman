@@ -77,6 +77,8 @@ const CHAT_VIEW_IDLE_GRACE_MS = 2000;
  */
 const CHAT_VIEW_SLASH_PENDING_MS = 4000;
 
+const CHAT_HISTORY_STEP = 60;
+
 Object.assign(CodemanApp.prototype, {
   // ─── Eligibility and choice ──────────────────────────────────
 
@@ -242,7 +244,32 @@ Object.assign(CodemanApp.prototype, {
     const empty = document.createElement('p');
     empty.className = 'chat-view-empty';
     empty.hidden = true;
-    scroller.append(thread, empty);
+    const older = document.createElement('button');
+    older.type = 'button';
+    older.className = 'chat-view-btn chat-view-older';
+    older.textContent = this._chatViewT('Load earlier messages');
+    older.hidden = true;
+    older.addEventListener('click', () => {
+      const view = this._chatView;
+      if (!view.historyStart) return;
+      view.historyStart = Math.max(0, view.historyStart - CHAT_HISTORY_STEP);
+      view.stuck = false;
+      this._chatViewRender(view.rawMessages);
+      if (older.hidden) scroller.focus({ preventScroll: true });
+    });
+    const toolsBtn = document.createElement('button');
+    toolsBtn.type = 'button';
+    toolsBtn.className = 'chat-view-btn chat-view-tools-toggle';
+    toolsBtn.textContent = this._chatViewT('Tool calls');
+    toolsBtn.setAttribute('aria-pressed', 'false');
+    toolsBtn.hidden = true;
+    toolsBtn.addEventListener('click', () => {
+      const view = this._chatView;
+      view.showTools = !view.showTools;
+      toolsBtn.setAttribute('aria-pressed', String(view.showTools));
+      this._chatViewRender(view.rawMessages);
+    });
+    scroller.append(older, thread, empty);
 
     const dialog = document.createElement('div');
     dialog.className = 'chat-view-dialog';
@@ -338,7 +365,7 @@ Object.assign(CodemanApp.prototype, {
     previewNotice.className = 'chat-view-preview-notice';
     previewNotice.textContent = this._chatViewT('Preview of the visible pane. Use Terminal to send messages or see more.');
     previewNotice.hidden = true;
-    root.append(scroller, latest, dialog, previewNotice, composer);
+    root.append(scroller, toolsBtn, latest, dialog, previewNotice, composer);
     wrap.append(root, toggle);
 
     input.addEventListener('keydown', (ev) => {
@@ -459,6 +486,12 @@ Object.assign(CodemanApp.prototype, {
       stopBtn,
       attachBtn,
       latest,
+      older,
+      toolsBtn,
+      showTools: false,
+      historyStart: null,
+      historyTools: [],
+      rawMessages: [],
       composer,
       previewNotice,
       pollTimer: null,
@@ -723,6 +756,13 @@ Object.assign(CodemanApp.prototype, {
       view.sessionId = id;
       view.keys = [];
       view.lastMessages = [];
+      view.rawMessages = [];
+      view.historyTools = [];
+      view.historyStart = null;
+      view.showTools = false;
+      view.toolsBtn.hidden = true;
+      view.toolsBtn.setAttribute('aria-pressed', 'false');
+      view.older.hidden = true;
       // Another session's conversation opens at its bottom.
       view.stuck = true;
       view.thread.replaceChildren(...this._chatViewPendingEls(id));
@@ -982,11 +1022,15 @@ Object.assign(CodemanApp.prototype, {
     const sessionId = view.sessionId;
     view.loading = true;
     try {
-      const context = this._chatViewIsPreview(sessionId) ? 'chat-preview' : 'full';
+      const context = this._chatViewIsPreview(sessionId) ? 'chat-preview' : 'chat-history';
       const data = await this._apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=${context}`);
       // A read that finished after the user moved on is dropped.
       if (view.sessionId !== sessionId || !this._chatViewShowing()) return;
-      if (data && Array.isArray(data.messages)) this._chatViewRender(data.messages);
+      if (data && Array.isArray(data.messages)) {
+        view.historyTools = Array.isArray(data.tools) ? data.tools : [];
+        view.toolsBtn.hidden = data.toolsSupported !== true || view.historyTools.length === 0;
+        this._chatViewRender(data.messages);
+      }
     } finally {
       view.loading = false;
       if (view.reloadAgain) {
@@ -1001,16 +1045,48 @@ Object.assign(CodemanApp.prototype, {
     const helpers = window.CodemanChatView;
     if (!view || !helpers) return;
     const messages = helpers.visibleMessages(rawMessages);
-    const keys = messages.map(helpers.messageKey);
+    const isPreview = this._chatViewIsPreview(view.sessionId);
+    // A clear/resume can replace the conversation rather than extending it.
+    if (view.rawMessages.length && (rawMessages.length < view.rawMessages.length ||
+      messages[0] && view.lastMessages[0] && helpers.messageKey(messages[0]) !== helpers.messageKey(view.lastMessages[0]))) {
+      view.historyStart = null;
+    }
+    view.rawMessages = rawMessages;
+    if (view.historyStart === null && messages.length) {
+      view.historyStart = isPreview ? 0 : Math.max(0, messages.length - CHAT_HISTORY_STEP);
+    }
+    const start = view.historyStart ?? 0;
+    const entries = [];
+    const tools = view.showTools ? view.historyTools : [];
+    const visible = new Set(messages);
+    let at = 0;
+    let toolIndex = 0;
+    for (let raw = 0; raw <= rawMessages.length; raw++) {
+      while (tools[toolIndex]?.at === raw) {
+        const tool = tools[toolIndex++];
+        if (at >= start) entries.push({ tool, key: 'tool:' + tool.id });
+      }
+      const msg = rawMessages[raw];
+      if (!visible.has(msg)) continue;
+      if (at >= start) entries.push({ msg, at, key: at + ':' + helpers.messageKey(msg) });
+      at++;
+    }
+    const keys = entries.map((entry) => entry.key);
     const plan = helpers.renderPlan(view.keys, keys);
     view.lastMessages = messages;
-    view.empty.hidden = messages.length > 0 || this._chatViewPendingEls(view.sessionId).length > 0;
+    view.empty.hidden = entries.length > 0 || this._chatViewPendingEls(view.sessionId).length > 0;
     if (messages.length === 0) {
-      view.empty.textContent = this._chatViewT(!this._chatViewCanCompose(view.sessionId)
+      view.empty.textContent = this._chatViewT(isPreview
         ? 'No conversation is visible in the pane.'
         : 'No messages yet. Send a prompt to start.');
     }
+    const currentTools = new Map(tools.map((tool) => [tool.id, tool]));
+    for (const row of view.thread.querySelectorAll('.chat-view-tool')) {
+      const current = currentTools.get(row.dataset.toolId);
+      if (current) row.updateToolStatus?.(current.status);
+    }
     if (plan.mode === 'none') {
+      view.older.hidden = start === 0;
       this._chatViewSettlePending();
       return;
     }
@@ -1018,26 +1094,114 @@ Object.assign(CodemanApp.prototype, {
     const atBottom = view.stuck;
     const firstDraw = view.keys.length === 0;
     const from = plan.mode === 'append' ? plan.from : 0;
-    if (plan.mode === 'replace') view.thread.replaceChildren(...this._chatViewPendingEls(view.sessionId));
+    // Keep the text the reader was looking at in place when loading earlier
+    // history, showing tool rows, or updating an in-progress tool.
+    let anchor;
+    let anchorTop;
+    const retained = new Map();
+    if (plan.mode === 'replace') {
+      const wanted = new Set(keys);
+      const top = view.scroller.getBoundingClientRect().top;
+      for (const node of view.thread.children) {
+        if (!wanted.has(node.chatHistoryKey)) continue;
+        retained.set(node.chatHistoryKey, node);
+        if (!atBottom && !anchor && node.getBoundingClientRect().bottom > top) {
+          anchor = node;
+          anchorTop = node.getBoundingClientRect().top;
+        }
+      }
+      view.thread.replaceChildren(...this._chatViewPendingEls(view.sessionId));
+    }
 
     const agentLabel = this._getResponseViewerAgentLabel?.() || 'Claude';
     const fragment = document.createDocumentFragment();
-    for (let i = from; i < messages.length; i++) {
-      const msg = messages[i];
-      const previous = i > 0 ? messages[i - 1] : null;
-      // Same rule as the Response Viewer's full view: one badge per speaker per turn.
-      const continuation =
-        !!previous && previous.role === msg.role && typeof msg.turn === 'number' && previous.turn === msg.turn;
-      const adopted = msg.role === 'user' ? this._chatViewAdoptPending(messages, i, continuation) : null;
-      fragment.appendChild(adopted || this._chatViewBuildMessage(msg, agentLabel, continuation));
+    for (const entry of entries.slice(from)) {
+      let node = retained.get(entry.key);
+      if (!node && entry.tool) node = this._chatViewBuildTool(entry.tool);
+      else if (!node) {
+        const { msg, at } = entry;
+        const previous = at > start ? messages[at - 1] : null;
+        const continuation =
+          !!previous && previous.role === msg.role && typeof msg.turn === 'number' && previous.turn === msg.turn;
+        const adopted = msg.role === 'user' ? this._chatViewAdoptPending(messages, at, continuation) : null;
+        node = adopted || this._chatViewBuildMessage(msg, agentLabel, continuation);
+      }
+      node.chatHistoryKey = entry.key;
+      fragment.appendChild(node);
     }
-    // Pending prompts stay below the conversation: new messages go in above the first of them.
     const firstPending = this._chatViewPendingEls(view.sessionId).find((el) => el.parentNode === view.thread);
     view.thread.insertBefore(fragment, firstPending || null);
+    view.older.hidden = start === 0;
     view.keys = keys;
     this._chatViewSettlePending();
     this._bindResponseViewerInteractions?.(view.thread);
     if (firstDraw || atBottom) this._chatViewPin(view);
+    else if (anchor) view.scroller.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+  },
+
+  _chatViewBuildTool(tool) {
+    const sessionId = this._chatView.sessionId;
+    const details = document.createElement('details');
+    details.className = 'chat-view-tool';
+    details.dataset.toolId = tool.id;
+    const summary = document.createElement('summary');
+    const name = document.createElement('span');
+    name.textContent = tool.name;
+    const state = document.createElement('span');
+    state.className = 'chat-view-tool-state';
+    let status = tool.status;
+    const setState = () => {
+      state.textContent = this._chatViewT(status === 'error' ? 'Failed' : status === 'done' ? 'Completed' : 'Running');
+    };
+    setState();
+    summary.append(name, state);
+    const body = document.createElement('div');
+    body.className = 'chat-view-tool-body';
+    details.append(summary, body);
+    let loaded = false;
+    let loading = false;
+    const fetchDetails = async () => {
+      if (!details.open || loaded || loading) return;
+      const requestedStatus = status;
+      loading = true;
+      body.textContent = this._chatViewT('Loading tool details…');
+      try {
+        const url = '/api/sessions/' + encodeURIComponent(sessionId)
+          + '/last-response?context=chat-history&toolId=' + encodeURIComponent(tool.id);
+        const data = await this._apiJson(url);
+        if (sessionId !== this._chatView?.sessionId || !details.isConnected) return;
+        if (!data?.tool) throw new Error('tool not available');
+        body.replaceChildren();
+        const section = (label, text) => {
+          const heading = document.createElement('div');
+          heading.className = 'chat-view-tool-label';
+          heading.textContent = this._chatViewT(label);
+          const pre = document.createElement('pre');
+          pre.textContent = text;
+          body.append(heading, pre);
+        };
+        section('Input', data.tool.input || this._chatViewT('No input recorded.'));
+        section('Output', data.tool.output || this._chatViewT('No output recorded.'));
+        loaded = true;
+      } catch {
+        body.textContent = this._chatViewT('Tool details could not load. Close and reopen to retry.');
+      } finally {
+        loading = false;
+        if (requestedStatus !== status && details.isConnected) {
+          loaded = false;
+          void fetchDetails();
+        }
+      }
+    };
+    details.updateToolStatus = (next) => {
+      if (next === status) return;
+      status = next;
+      loaded = false;
+      setState();
+      void fetchDetails();
+    };
+    details.addEventListener('toggle', fetchDetails);
+    return details;
   },
 
   /** One drawn message. A long prompt folds to its first lines. */

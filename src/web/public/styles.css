@@ -24661,3 +24661,66 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
 @media (min-width: 600px) {
   body.touch-device .session-tabs-host { min-width: 200px; }
 }
+
+.chat-view-tools-toggle {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-start: 18px;
+  min-height: 34px;
+  background: var(--floating-bg);
+}
+
+.chat-view-tools-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chat-view-older {
+  display: block;
+  margin: 0 auto 16px;
+  min-height: 36px;
+}
+
+.chat-view-tools-toggle[hidden], .chat-view-older[hidden] {
+  display: none;
+}
+
+.chat-view-tool {
+  margin: 5px 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--floating-bg);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.chat-view-tool > summary {
+  padding: 8px 11px;
+  min-height: 23px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.chat-view-tool-state {
+  margin-inline-start: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.chat-view-tool-body {
+  padding: 0 11px 9px;
+}
+
+.chat-view-tool-label {
+  margin-block: 8px 4px;
+  font-weight: 600;
+}
+
+.chat-view-tool-body pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 40vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}

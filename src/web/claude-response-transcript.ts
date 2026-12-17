@@ -24,6 +24,7 @@
 import fs from 'node:fs/promises';
 import { KEEP_WARM_NUDGE } from '../prompt-cache-keepwarm.js';
 import { LRUMap } from '../utils/lru-map.js';
+import { ChatToolLog, type ChatToolCall } from './chat-tool-history.js';
 
 export interface ClaudeResponseMessage {
   kind: 'prompt' | 'response';
@@ -45,6 +46,7 @@ export interface ClaudeResponseTranscript {
   text: string;
   timestamp: string;
   messages: ClaudeResponseMessage[];
+  tools?: ChatToolCall[];
 }
 
 interface ClaudeTranscriptEntry {
@@ -111,6 +113,7 @@ export class ClaudeResponseParser {
   private lastText = '';
   private lastTimestamp = '';
   private messages: ClaudeResponseMessage[] = [];
+  private tools = new ChatToolLog();
   // #169's replay guards, kept: they now SKIP a duplicated row instead of
   // concatenating it into the previous card.
   private currentUserFragments = new Set<string>();
@@ -126,6 +129,7 @@ export class ClaudeResponseParser {
     copy.lastText = this.lastText;
     copy.lastTimestamp = this.lastTimestamp;
     copy.messages = this.messages.slice();
+    copy.tools = this.tools.clone();
     copy.currentUserFragments = new Set(this.currentUserFragments);
     copy.currentAssistantFragments = new Set(this.currentAssistantFragments);
     copy.turn = this.turn;
@@ -135,7 +139,8 @@ export class ClaudeResponseParser {
 
   /** The parse so far. The messages array is a copy, so a later line never changes an answer. */
   result(): ClaudeResponseTranscript {
-    return { text: this.lastText, timestamp: this.lastTimestamp, messages: this.messages.slice() };
+    const tools = this.tools.result();
+    return { text: this.lastText, timestamp: this.lastTimestamp, messages: this.messages.slice(), ...(tools.length && { tools }) };
   }
 
   /** Feed text holding whole lines separated by `\n`. */
@@ -183,7 +188,18 @@ export class ClaudeResponseParser {
     }
     // Sidechains belong to agents/forks, not the main conversation. Meta user
     // rows include repeated image dimensions and other UI-generated context.
-    if (entry.isSidechain) return;
+    if (!entry || entry.isSidechain) return;
+
+    const content = entry.message?.content;
+    if (Array.isArray(content) && !this.keepAliveTurn) {
+      for (const block of content) {
+        if (entry.type === 'assistant' && block?.type === 'tool_use') {
+          this.tools.start(block.id, block.name, block.input, this.messages.length);
+        } else if (entry.type === 'user' && block?.type === 'tool_result') {
+          this.tools.finish(block.tool_use_id, block.content, block.is_error === true);
+        }
+      }
+    }
 
     // A prompt typed while Claude is working is absorbed mid-turn and lives
     // ONLY in an attachment row, so it was lost outright. `origin.kind` and

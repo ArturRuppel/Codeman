@@ -99,6 +99,26 @@ describe('GET /api/sessions/:id/last-response (claude)', () => {
     await harness.app.close();
   });
 
+  it('serves Claude tool summaries and loads input and output on demand', async () => {
+    const sessionId = harness.ctx._session.id;
+    writeTranscript(sessionId, [
+      userEntry('read the notes'),
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_ok', name: 'Read', input: { file_path: 'notes.md' } }] } },
+      { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_ok', content: [{ type: 'text', text: 'Private fixture output' }, { type: 'image', source: { data: 'hidden base64' } }] }] } },
+      assistantEntry('done', '2026-07-21T00:00:02Z'),
+    ]);
+    const url = '/api/sessions/' + sessionId + '/last-response';
+    const page = await harness.app.inject({ method: 'GET', url: url + '?context=chat-history' });
+    expect(page.json().data.tools).toEqual([{ id: 'toolu_ok', name: 'Read', at: 1, status: 'done' }]);
+    expect(page.body).not.toContain('Private fixture output');
+    const details = await harness.app.inject({ method: 'GET', url: url + '?context=chat-history&toolId=toolu_ok' });
+    expect(details.json().data.tool).toMatchObject({ output: 'Private fixture output\n[non-text output]' });
+    expect(details.json().data.tool.input).toContain('notes.md');
+    expect(details.body).not.toContain('hidden base64');
+    const old = await harness.app.inject({ method: 'GET', url: url + '?context=full' });
+    expect(old.json().data.tools).toBeUndefined();
+  });
+
   function writeTranscript(sessionId: string, entries: unknown[]): void {
     const projectDir = join(testHome, '.claude', 'projects', '-workspace');
     mkdirSync(projectDir, { recursive: true });
