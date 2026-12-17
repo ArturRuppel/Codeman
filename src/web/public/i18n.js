@@ -258,10 +258,8 @@
     'Start new chat': '开始新聊天',
     'Each agent keeps its own conversation. Switching chats does not stop either agent.':
       '每个代理保留各自的对话。切换聊天不会停止任何代理。',
-    'The new chat is in the sidebar. Check its terminal before retrying.':
-      '新聊天在侧栏中。重试前请查看它的终端。',
-    'Could not confirm a new chat. Check the sidebar before retrying.':
-      '未能确认新聊天。重试前请检查侧栏。',
+    'The new chat is in the sidebar. Check its terminal before retrying.': '新聊天在侧栏中。重试前请查看它的终端。',
+    'Could not confirm a new chat. Check the sidebar before retrying.': '未能确认新聊天。重试前请检查侧栏。',
     'Saved chats for this workspace': '此工作区的已保存聊天',
     'Open saved chat': '打开已保存的聊天',
     'Loading saved chats…': '正在加载已保存的聊天…',
@@ -269,12 +267,14 @@
     'Back to live chat': '返回实时聊天',
     'Saved history could not be read.': '无法读取已保存的历史记录。',
     'No recorded messages in this saved chat.': '此聊天没有已记录的消息。',
-    'Saved conversation (read-only). Return to live chat to send messages.': '已保存的对话（只读）。请返回实时聊天以发送消息。',
+    'Saved conversation (read-only). Return to live chat to send messages.':
+      '已保存的对话（只读）。请返回实时聊天以发送消息。',
     'Loading tool details…': '正在加载工具详情…',
     'No input recorded.': '没有记录输入。',
     'No output recorded.': '没有记录输出。',
     'Tool details could not load. Close and reopen to retry.': '无法加载工具详情，请关闭后重新打开。',
-    'Preview of the visible pane. Use Terminal to send messages or see more.': '当前窗格预览。使用终端发送消息或查看更多。',
+    'Preview of the visible pane. Use Terminal to send messages or see more.':
+      '当前窗格预览。使用终端发送消息或查看更多。',
     'No conversation is visible in the pane.': '当前窗格中没有可见对话。',
     'Open supported sessions in Chat view': '以聊天视图打开受支持的会话',
     'Read Claude, Codex and OpenCode conversations or preview the visible Antigravity pane. Each session remembers its view. Not on phones.':

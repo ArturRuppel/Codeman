@@ -78,7 +78,7 @@ describe('Agent saved history', () => {
     db.exec('CREATE TABLE steps(idx INTEGER,step_type INTEGER,status INTEGER,step_format INTEGER,step_payload BLOB,error_details BLOB)');
     for (const [i, step] of agy.entries()) db.prepare('INSERT INTO steps VALUES (?,?,?,?,?,null)').run(i, step.step_type, step.status, step.step_format, step.step_payload);
     db.close();
-    const query = { mode: 'antigravity' as const, workingDir: workspace };
+    const query = { store: 'antigravity-sqlite' as const, workingDir: workspace };
     expect(await readSavedAgentHistory(query, scratch)).toMatchObject({ conversations: [{ id: agyId, title: 'Test' }] });
     const snapshot = await readSavedAgentHistory({ ...query, conversationId: agyId }, scratch);
     expect(snapshot).toMatchObject({ tools: [{ id: 'call_1', at: 2 }] });

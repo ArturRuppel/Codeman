@@ -77,6 +77,30 @@ import { claudeTranscriptExists } from './utils/claude-transcript.js';
 import { probePathKind } from './utils/bounded-path-probe.js';
 import { acceptsOpenCodeChatPrompt, readOpenCodeChatComposer } from './utils/opencode-chat-pane.js';
 import { acceptsAntigravityChatPrompt, readAntigravityChatComposer } from './utils/antigravity-chat-pane.js';
+
+/** The composer facts a guarded pane chat prompt needs; both dialects return these. */
+interface PaneChatComposer {
+  text: string;
+  left: number;
+  width: number;
+  idle: boolean;
+}
+
+/**
+ * The composer readers and prompt gates per pane-chat dialect — the registry's
+ * `paneChatDialect` values, never a CLI id. A CLI takes part in guarded pane chat
+ * by declaring the dialect; the rows here are the dialect's implementation.
+ */
+const PANE_CHAT_COMPOSER_READERS: Record<
+  string,
+  { readComposer: (screen: string) => PaneChatComposer | null; acceptsPrompt: (text: string, width: number) => boolean }
+> = {
+  'opencode-tui': { readComposer: readOpenCodeChatComposer, acceptsPrompt: acceptsOpenCodeChatPrompt },
+  'antigravity-tui': { readComposer: readAntigravityChatComposer, acceptsPrompt: acceptsAntigravityChatPrompt },
+};
+function paneChatComposerReaders(dialect: string | undefined) {
+  return dialect ? (PANE_CHAT_COMPOSER_READERS[dialect] ?? null) : null;
+}
 import type { LiveWorktree } from './live-worktree.js';
 import { PATH_PROBE_TIMEOUT_MS, WORKSPACE_REALPATH_RETRY_MS } from './config/path-probe.js';
 import { matchesPattern } from './config/cli-registry/patterns.js';
@@ -5261,8 +5285,11 @@ export class Session extends EventEmitter {
     const pane = this._muxSession.muxName;
     const generation = this.guardedInputGeneration;
     const rev = this._guardedInputRevision;
-    const readComposer = mode === 'antigravity' ? readAntigravityChatComposer : readOpenCodeChatComposer;
-    const acceptsPrompt = mode === 'antigravity' ? acceptsAntigravityChatPrompt : acceptsOpenCodeChatPrompt;
+    // Which composer chrome to read is registry data (paneChatDialect), never the id.
+    const paneChat = paneChatComposerReaders(getCli(mode)?.capabilities.paneChatDialect);
+    if (!paneChat) return 'not-ready';
+    const readComposer = paneChat.readComposer;
+    const acceptsPrompt = paneChat.acceptsPrompt;
     const read = () => {
       if (
         this._isStopped ||

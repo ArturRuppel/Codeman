@@ -260,7 +260,9 @@ Some differences genuinely need to run code rather than be described. Those are 
 
 - `discovery.launcherProfile` — for a CLI whose binary is not the agent. `dsh` boots `$DSH_HOME/profiles/<name>`, so "installed" and "runnable" have different answers; the profile answers both, plus why a specifically-named target will not work. Implemented in `utils/cli-launcher.ts`.
 - `env.setenvProfile` — per-CLI environment setup that is more than a list of keys, such as DeepSeek's status bridge.
-- `capabilities.transcript` — which on-disk history reader understands this CLI (`claude-jsonl`, `codex-rollout`, `deepseek-zstd`, `omp-jsonl`, `none`).
+- `capabilities.transcript` — which on-disk history reader understands this CLI (`claude-jsonl`, `codex-rollout`, `deepseek-zstd`, `omp-jsonl`, `opencode-sqlite`, `none`).
+- `capabilities.savedChatStore` — the durable store of a workspace's PAST conversations the saved-history routes browse (`claude-jsonl`, `codex-rollout`, `opencode-sqlite`, `antigravity-sqlite`; absent = none). Dispatch only, never a run-mode id: `supportsSavedAgentHistory`, the conversation-id shape and the reader choice all read it.
+- `capabilities.paneChatDialect` — the TUI dialect of a pane's chat chrome (`opencode-tui`, `antigravity-tui`; absent = neither): which guarded-composer readers stage a pane chat prompt (session.ts) and which parser reads a pane preview (response-viewer-transcript.ts). A dialect is the implementation unit — a new TUI is one value here plus its reader pair, never a `mode ===` branch.
 - `capabilities.echo.predictProfile` — the predictive-echo model a composer needs.
 
 The names live in `profiles.ts`, which is kept free of imports so `schema.ts` can validate a name at load time. A profile this build does not implement is a load-time error naming the field, rather than a CLI that silently looks permanently uninstalled.

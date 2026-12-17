@@ -337,7 +337,9 @@ Object.assign(CodemanApp.prototype, {
     backendStart.addEventListener('click', () => this._chatViewStartBackend());
     const backendStatus = document.createElement('p');
     backendStatus.setAttribute('role', 'status');
-    backendStatus.textContent = this._chatViewT('Each agent keeps its own conversation. Switching chats does not stop either agent.');
+    backendStatus.textContent = this._chatViewT(
+      'Each agent keeps its own conversation. Switching chats does not stop either agent.'
+    );
     backendMode.addEventListener('change', () => this._chatViewFillBackends());
     backendOpen.addEventListener('click', () => this._chatViewOpenBackend(backendExisting.value));
     backendPanel.append(backendLabel, backendExisting, backendOpen, backendStart, backendStatus);
@@ -456,7 +458,9 @@ Object.assign(CodemanApp.prototype, {
     });
     const previewNotice = document.createElement('p');
     previewNotice.className = 'chat-view-preview-notice';
-    previewNotice.textContent = this._chatViewT('Preview of the visible pane. Use Terminal to send messages or see more.');
+    previewNotice.textContent = this._chatViewT(
+      'Preview of the visible pane. Use Terminal to send messages or see more.'
+    );
     previewNotice.hidden = true;
     root.append(scroller, historyTools, latest, backendPanel, historyPanel, approval, dialog, previewNotice, composer);
     wrap.append(root, toggle);
@@ -864,9 +868,11 @@ Object.assign(CodemanApp.prototype, {
     view.composer.hidden = !this._chatViewCanCompose(id);
     view.attachBtn.hidden = Boolean(paneChat);
     view.previewNotice.hidden = !preview;
-    view.previewNotice.textContent = this._chatViewT(paneChat
-      ? 'This chat shows the visible pane. Use Terminal for long messages, attachments, and dialogs.'
-      : 'Preview of the visible pane. Use Terminal to send messages or see more.');
+    view.previewNotice.textContent = this._chatViewT(
+      paneChat
+        ? 'This chat shows the visible pane. Use Terminal for long messages, attachments, and dialogs.'
+        : 'Preview of the visible pane. Use Terminal to send messages or see more.'
+    );
     if (previousId !== id) {
       view.savedId = null;
       view.historyBusy = false;
@@ -912,19 +918,25 @@ Object.assign(CodemanApp.prototype, {
     this._chatViewSyncComposer();
     if (view.savedId) {
       view.previewNotice.hidden = false;
-      view.previewNotice.textContent = this._chatViewT('Saved conversation (read-only). Return to live chat to send messages.');
+      view.previewNotice.textContent = this._chatViewT(
+        'Saved conversation (read-only). Return to live chat to send messages.'
+      );
     }
     if (previousId !== id || !wasShowing) this._chatViewReload({ immediate: true });
-    this._chatViewSyncPolling(view, preview || window.__codemanChatLocalOnlyModes?.includes(this.sessions.get(id)?.mode));
+    this._chatViewSyncPolling(
+      view,
+      preview || window.__codemanChatLocalOnlyModes?.includes(this.sessions.get(id)?.mode)
+    );
     // A terminal that already has focus fires no new focusin, so hardware-keyboard input would
     // keep reaching the pane behind the chat view. Move that focus to the conversation now,
     // whatever the tab-switch rule says: focusing the conversation opens no soft keyboard.
     if (this._chatViewFocusInTerminal()) view.scroller.focus({ preventScroll: true });
-    if (focus) requestAnimationFrame(() => {
-      if (this._chatViewShowing() && view.sessionId === id) {
-        this._chatViewFocusTarget().focus({ preventScroll: true });
-      }
-    });
+    if (focus)
+      requestAnimationFrame(() => {
+        if (this._chatViewShowing() && view.sessionId === id) {
+          this._chatViewFocusTarget().focus({ preventScroll: true });
+        }
+      });
   },
 
   /** Hide everything (home screen, session gone). */
@@ -1197,8 +1209,7 @@ Object.assign(CodemanApp.prototype, {
       for (const option of item.options) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className =
-          'chat-view-btn chat-view-approval-btn' + (option.n === 1 ? ' chat-view-btn-primary' : '');
+        btn.className = 'chat-view-btn chat-view-approval-btn' + (option.n === 1 ? ' chat-view-btn-primary' : '');
         btn.textContent = `${option.n}. ${option.label}`;
         btn.addEventListener('click', () => this._chatViewAnswerApproval(item, 'option', option.n));
         actions.append(btn);
@@ -1234,8 +1245,7 @@ Object.assign(CodemanApp.prototype, {
     const sessionId = view.sessionId;
     view.approvalBusy = true;
     this._chatViewRenderApproval();
-    const body =
-      action === 'text' ? { action, text } : option !== undefined ? { action, option } : { action };
+    const body = action === 'text' ? { action, text } : option !== undefined ? { action, option } : { action };
     try {
       const data = await this._apiJson(`/api/approvals/${encodeURIComponent(item.id)}/answer`, {
         method: 'POST',
@@ -1244,7 +1254,10 @@ Object.assign(CodemanApp.prototype, {
       if (data) {
         this._chatViewClearApproval(view);
       } else {
-        this.showToast?.(this._chatViewT('The answer could not be sent. The dialog may already be resolved.'), 'warning');
+        this.showToast?.(
+          this._chatViewT('The answer could not be sent. The dialog may already be resolved.'),
+          'warning'
+        );
       }
     } finally {
       view.approvalBusy = false;
@@ -1348,11 +1361,7 @@ Object.assign(CodemanApp.prototype, {
     view.pollTimer = setInterval(() => {
       if (!this._chatViewShowing() || this._chatViewAgentExited(view.sessionId)) {
         this._chatViewStopPolling(view);
-      } else if (
-        !document.hidden &&
-        !view.loading &&
-        !view.reloadTimer
-      ) {
+      } else if (!document.hidden && !view.loading && !view.reloadTimer) {
         this._chatViewFetch();
       }
     }, CHAT_VIEW_POLL_MS);
@@ -1369,7 +1378,9 @@ Object.assign(CodemanApp.prototype, {
     view.loading = true;
     try {
       const context = this._chatViewIsPreview(sessionId) ? 'chat-preview' : 'chat-history';
-      const data = await this._apiJson(`/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=${context}`);
+      const data = await this._apiJson(
+        `/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=${context}`
+      );
       // A read that finished after the user moved on is dropped.
       if (view.sessionId !== sessionId || view.savedId || !this._chatViewShowing()) return;
       if (data && Array.isArray(data.messages)) {
@@ -1399,10 +1410,15 @@ Object.assign(CodemanApp.prototype, {
   },
 
   _chatViewRunningBackends(source, mode) {
-    return [...this.sessions.values()].filter((session) =>
-      session.id !== source.id && session.mode === mode && session.pid > 0 &&
-      !session.paneExit && !session.adopt && this.chatViewEligible(session.id) &&
-      this._chatViewSameBackendWorkspace(source, session)
+    return [...this.sessions.values()].filter(
+      (session) =>
+        session.id !== source.id &&
+        session.mode === mode &&
+        session.pid > 0 &&
+        !session.paneExit &&
+        !session.adopt &&
+        this.chatViewEligible(session.id) &&
+        this._chatViewSameBackendWorkspace(source, session)
     );
   },
 
@@ -1443,8 +1459,12 @@ Object.assign(CodemanApp.prototype, {
   async _chatViewOpenBackend(id) {
     const view = this._chatView;
     const source = this.sessions?.get(view?.sessionId);
-    if (!source || this.activeSessionId !== source.id ||
-        !this._chatViewRunningBackends(source, view.backendMode.value).some((candidate) => candidate.id === id)) return;
+    if (
+      !source ||
+      this.activeSessionId !== source.id ||
+      !this._chatViewRunningBackends(source, view.backendMode.value).some((candidate) => candidate.id === id)
+    )
+      return;
     this.setChatViewMode(id, 'chat');
     await this.selectSession(id);
   },
@@ -1453,8 +1473,16 @@ Object.assign(CodemanApp.prototype, {
     const view = this._chatView;
     const source = this.sessions?.get(view?.sessionId);
     const mode = view?.backendMode.value;
-    if (!source?.workingDir || this.activeSessionId !== source.id || source.remote || source.docker || source.adopt ||
-      view.backendLaunching || !Object.hasOwn(CHAT_CLI_AGENTS, mode)) return;
+    if (
+      !source?.workingDir ||
+      this.activeSessionId !== source.id ||
+      source.remote ||
+      source.docker ||
+      source.adopt ||
+      view.backendLaunching ||
+      !Object.hasOwn(CHAT_CLI_AGENTS, mode)
+    )
+      return;
     view.backendLaunching = true;
     view.backendStart.disabled = true;
     let createdId = null;
@@ -1474,19 +1502,31 @@ Object.assign(CodemanApp.prototype, {
         throw new Error('start not confirmed');
       }
       const ready = await this._apiJson(base);
-      await this._ensureCreatedSessionVisible(createdId, ready?.id === createdId ? ready : created.session, created.tabLayout);
+      await this._ensureCreatedSessionVisible(
+        createdId,
+        ready?.id === createdId ? ready : created.session,
+        created.tabLayout
+      );
       // Do not steal focus back if the user moved on while starting the CLI.
       // Also don't trigger selectSession's lazy start for an unverified tab.
       if (this.sessions?.get(createdId)?.pid > 0 && !this.sessions.get(createdId).paneExit) {
         this.setChatViewMode(createdId, 'chat');
         if (this.activeSessionId === source.id && this._chatViewShowing()) await this.selectSession(createdId);
       } else {
-        this.showToast?.(this._chatViewT('The new chat is in the sidebar. Check its terminal before retrying.'), 'warning');
+        this.showToast?.(
+          this._chatViewT('The new chat is in the sidebar. Check its terminal before retrying.'),
+          'warning'
+        );
       }
     } catch {
-      this.showToast?.(this._chatViewT(createdId
-        ? 'The new chat is in the sidebar. Check its terminal before retrying.'
-        : 'Could not confirm a new chat. Check the sidebar before retrying.'), 'warning');
+      this.showToast?.(
+        this._chatViewT(
+          createdId
+            ? 'The new chat is in the sidebar. Check its terminal before retrying.'
+            : 'Could not confirm a new chat. Check the sidebar before retrying.'
+        ),
+        'warning'
+      );
     } finally {
       view.backendLaunching = false;
       view.backendStart.disabled = false;
@@ -1526,15 +1566,17 @@ Object.assign(CodemanApp.prototype, {
         const option = document.createElement('option');
         option.value = chat.id;
         const date = chat.updated ? new Date(chat.updated) : null;
-        option.textContent = (chat.title?.trim() || chat.id) +
+        option.textContent =
+          (chat.title?.trim() || chat.id) +
           (date && Number.isFinite(date.getTime()) ? ' (' + date.toLocaleString() + ')' : '');
         view.historySelect.append(option);
       }
       const found = view.historySelect.options.length > 0;
       view.historySelect.hidden = !found;
       view.historyOpen.hidden = !found;
-      view.historyStatus.textContent = this._chatViewT(found
-        ? 'Saved chats for this workspace' : 'No saved chats were found for this workspace.');
+      view.historyStatus.textContent = this._chatViewT(
+        found ? 'Saved chats for this workspace' : 'No saved chats were found for this workspace.'
+      );
     } catch {
       if (view.sessionId === id) view.historyStatus.textContent = this._chatViewT('Saved history could not be read.');
     } finally {
@@ -1549,8 +1591,12 @@ Object.assign(CodemanApp.prototype, {
     view.historyBusy = true;
     view.historyOpen.disabled = true;
     try {
-      const data = await this._apiJson('/api/sessions/' + encodeURIComponent(id) +
-        '/saved-agent-history?conversationId=' + encodeURIComponent(conversationId));
+      const data = await this._apiJson(
+        '/api/sessions/' +
+          encodeURIComponent(id) +
+          '/saved-agent-history?conversationId=' +
+          encodeURIComponent(conversationId)
+      );
       if (view.sessionId !== id || !this._chatViewShowing()) return;
       if (!Array.isArray(data?.messages)) throw new Error('saved history not available');
       view.savedId = conversationId;
@@ -1562,7 +1608,9 @@ Object.assign(CodemanApp.prototype, {
       this._chatViewRenderStatus();
       view.historyBtn.textContent = this._chatViewT('Back to live chat');
       view.previewNotice.hidden = false;
-      view.previewNotice.textContent = this._chatViewT('Saved conversation (read-only). Return to live chat to send messages.');
+      view.previewNotice.textContent = this._chatViewT(
+        'Saved conversation (read-only). Return to live chat to send messages.'
+      );
       view.historyTools = Array.isArray(data.tools) ? data.tools : [];
       view.toolsBtn.hidden = view.historyTools.length === 0;
       this._chatViewRender(data.messages);
@@ -1596,10 +1644,15 @@ Object.assign(CodemanApp.prototype, {
     if (!view || !helpers) return;
     const messages = helpers.visibleMessages(rawMessages);
     const isPreview = this._chatViewIsPreview(view.sessionId) && !view.savedId;
-    const pendingEls = () => view.savedId ? [] : this._chatViewPendingEls(view.sessionId);
+    const pendingEls = () => (view.savedId ? [] : this._chatViewPendingEls(view.sessionId));
     // A clear/resume can replace the conversation rather than extending it.
-    if (view.rawMessages.length && (rawMessages.length < view.rawMessages.length ||
-      messages[0] && view.lastMessages[0] && helpers.messageKey(messages[0]) !== helpers.messageKey(view.lastMessages[0]))) {
+    if (
+      view.rawMessages.length &&
+      (rawMessages.length < view.rawMessages.length ||
+        (messages[0] &&
+          view.lastMessages[0] &&
+          helpers.messageKey(messages[0]) !== helpers.messageKey(view.lastMessages[0])))
+    ) {
       view.historyStart = null;
     }
     view.rawMessages = rawMessages;
@@ -1627,9 +1680,13 @@ Object.assign(CodemanApp.prototype, {
     view.lastMessages = messages;
     view.empty.hidden = entries.length > 0 || pendingEls().length > 0;
     if (messages.length === 0) {
-      view.empty.textContent = this._chatViewT(view.savedId ? 'No recorded messages in this saved chat.' : isPreview
-        ? 'No conversation is visible in the pane.'
-        : 'No messages yet. Send a prompt to start.');
+      view.empty.textContent = this._chatViewT(
+        view.savedId
+          ? 'No recorded messages in this saved chat.'
+          : isPreview
+            ? 'No conversation is visible in the pane.'
+            : 'No messages yet. Send a prompt to start.'
+      );
     }
     const currentTools = new Map(tools.map((tool) => [tool.id, tool]));
     for (const row of view.thread.querySelectorAll('.chat-view-tool')) {
@@ -1674,7 +1731,8 @@ Object.assign(CodemanApp.prototype, {
         const previous = at > start ? messages[at - 1] : null;
         const continuation =
           !!previous && previous.role === msg.role && typeof msg.turn === 'number' && previous.turn === msg.turn;
-        const adopted = !view.savedId && msg.role === 'user' ? this._chatViewAdoptPending(messages, at, continuation) : null;
+        const adopted =
+          !view.savedId && msg.role === 'user' ? this._chatViewAdoptPending(messages, at, continuation) : null;
         node = adopted || this._chatViewBuildMessage(msg, agentLabel, continuation);
       }
       node.chatHistoryKey = entry.key;
@@ -1718,9 +1776,12 @@ Object.assign(CodemanApp.prototype, {
       body.textContent = this._chatViewT('Loading tool details…');
       try {
         const base = '/api/sessions/' + encodeURIComponent(sessionId);
-        const url = (savedId
-          ? base + '/saved-agent-history?conversationId=' + encodeURIComponent(savedId)
-          : base + '/last-response?context=chat-history') + '&toolId=' + encodeURIComponent(tool.id);
+        const url =
+          (savedId
+            ? base + '/saved-agent-history?conversationId=' + encodeURIComponent(savedId)
+            : base + '/last-response?context=chat-history') +
+          '&toolId=' +
+          encodeURIComponent(tool.id);
         const data = await this._apiJson(url);
         if (sessionId !== this._chatView?.sessionId || !details.isConnected) return;
         if (!data?.tool) throw new Error('tool not available');
@@ -1973,7 +2034,13 @@ Object.assign(CodemanApp.prototype, {
         try {
           const res = await this._api(`/api/sessions/${encodeURIComponent(sessionId)}/input`, {
             method: 'POST',
-            body: { input: payload, useMux: true, clientId: this._chatViewClientId, seq, ...(paneChat ? { paneChat } : {}) },
+            body: {
+              input: payload,
+              useMux: true,
+              clientId: this._chatViewClientId,
+              seq,
+              ...(paneChat ? { paneChat } : {}),
+            },
             signal: controller.signal,
           });
           if (res && res.ok) {

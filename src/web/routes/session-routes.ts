@@ -2383,7 +2383,7 @@ export function registerSessionRoutes(
       if (duplicate) return {};
       const prompt = inputStr.endsWith('\r') ? inputStr.slice(0, -1).trim() : '';
       const result = await session.submitPaneChatPrompt(paneChatMode, prompt);
-      const agent = paneChatMode === 'antigravity' ? 'Antigravity' : 'OpenCode';
+      const agent = getCli(paneChatMode)?.label ?? 'The agent';
       if (result === 'sent') return {};
       if (tagged) session.forgetInputSeq(clientId as string, seq as number);
       const message =
@@ -3219,7 +3219,7 @@ export function registerSessionRoutes(
       }
       try {
         const parsed = (await getSavedAgentHistory({
-          mode: 'opencode',
+          store: 'opencode-sqlite',
           workingDir: session.workingDir,
           toolId,
           live: true,
@@ -3362,13 +3362,17 @@ export function registerSessionRoutes(
   function supportsSavedAgentHistory(session: Session) {
     // These stores belong to the account running Codeman, not a Codeman
     // multi-user tenant. Never infer ownership from a shared directory.
-    return !isMultiUserMode() && !session.isAdopted && !session.remote && !session.docker &&
-      ['claude', 'codex', 'opencode', 'antigravity'].includes(session.mode);
+    return Boolean(getCli(session.mode)?.capabilities.savedChatStore) &&
+      !isMultiUserMode() && !session.isAdopted && !session.remote && !session.docker;
   }
 
-  function validHistorySelection(mode: string, id: string) {
-    if (mode === 'claude') return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
-    return validSavedConversationId(mode === 'opencode' ? 'opencode' : 'antigravity', id);
+  function validHistorySelection(session: Session, id: string) {
+    const store = getCli(session.mode)?.capabilities.savedChatStore;
+    // Claude conversation names are free-form session ids; the other stores name
+    // conversations themselves, so the id must be that store's native shape.
+    if (store === 'claude-jsonl') return /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(id);
+    if (store === 'opencode-sqlite') return validSavedConversationId('opencode-sqlite', id);
+    return Boolean(store) && validSavedConversationId('antigravity-sqlite', id);
   }
 
   async function getSavedClaudeHistory(session: Session, conversationId?: string, toolId?: string) {
@@ -3451,22 +3455,25 @@ export function registerSessionRoutes(
     const session = findSessionOrFail(ctx, id, req);
     if (!supportsSavedAgentHistory(session)) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND));
     const query = req.query as { conversationId?: string; toolId?: string };
-    const mode = session.mode;
-    if ((query.conversationId !== undefined && (typeof query.conversationId !== 'string' || !validHistorySelection(mode, query.conversationId))) ||
+    if ((query.conversationId !== undefined && (typeof query.conversationId !== 'string' || !validHistorySelection(session, query.conversationId))) ||
       (query.toolId !== undefined && (!query.conversationId || typeof query.toolId !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(query.toolId)))) {
       return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
     }
+    // Which store to read is registry data (savedChatStore), never the run-mode id.
+    const savedStore = getCli(session.mode)?.capabilities.savedChatStore;
     try {
-      const result = mode === 'claude'
+      const result = savedStore === 'claude-jsonl'
         ? await getSavedClaudeHistory(session, query.conversationId, query.toolId)
-        : mode === 'codex'
+        : savedStore === 'codex-rollout'
           ? await getSavedCodexHistory(session, query.conversationId, query.toolId)
-          : await getSavedAgentHistory({
-              mode: mode as SavedAgentRequest['mode'],
-              workingDir: session.workingDir,
-              conversationId: query.conversationId,
-              toolId: query.toolId,
-            });
+          : savedStore === 'opencode-sqlite' || savedStore === 'antigravity-sqlite'
+            ? await getSavedAgentHistory({
+                store: savedStore,
+                workingDir: session.workingDir,
+                conversationId: query.conversationId,
+                toolId: query.toolId,
+              })
+            : null;
       if (!result) return reply.code(404).send(createErrorResponse(ApiErrorCode.NOT_FOUND, 'Saved conversation not found in this workspace.'));
       return result;
     } catch {
@@ -3484,10 +3491,11 @@ export function registerSessionRoutes(
     )) return reply.code(400).send(createErrorResponse(ApiErrorCode.INVALID_INPUT));
     if (context === 'chat-preview') {
       // Only a live pane belonging to this session. Never infer a different session from cwd.
-      const supported = session.mode === 'opencode' || session.mode === 'antigravity';
+      // The preview dialect is registry data (paneChatDialect), never the run-mode id.
+      const dialect = getCli(session.mode)?.capabilities.paneChatDialect;
       const screen =
-        supported && !session.isAdopted && session.muxName ? ctx.mux.capturePaneText?.(session.muxName) : null;
-      const messages = screen ? parseChatPanePreview(screen, session.mode) : [];
+        dialect && !session.isAdopted && session.muxName ? ctx.mux.capturePaneText?.(session.muxName) : null;
+      const messages = screen && dialect ? parseChatPanePreview(screen, dialect) : [];
       return { text: getLastTranscriptResponse(messages), timestamp: '', messages, ...(supportsSavedAgentHistory(session) && { savedHistory: true }) };
     }
     const result = await lastResponseFor(session, context, context === 'chat-history' ? query.toolId : undefined);

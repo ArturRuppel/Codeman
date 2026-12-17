@@ -310,6 +310,8 @@ const CLAUDE: CliEntry = {
     // stop/idle signals are unconditional — no per-session veto, unlike deepseek's bridge.
     hooks: 'always',
     transcript: 'claude-jsonl',
+    // The same `~/.claude/projects` jsonl store browses a Claude workspace's saved chats.
+    savedChatStore: 'claude-jsonl',
     altScreen: 'strip-full',
     echo: { policy: 'buffer', anchor: { kind: 'glyph', glyph: '❯', offset: 2 } },
     // Read by `_shouldForwardWheelToApp` (terminal-ui.js) through `window.__codemanWheelForward`;
@@ -566,6 +568,11 @@ const OPENCODE: CliEntry = {
     // it (`$XDG_DATA_HOME`/`~/.local/share`/opencode/opencode.db), which the chat view
     // reads structurally (agent-saved-history.ts) instead of previewing the pane.
     transcript: 'opencode-sqlite',
+    // The same store browses an OpenCode workspace's saved chats, and the same TUI's
+    // pane chrome (composer read/accept, preview parse) is what a guarded pane chat
+    // prompt and a legacy chat-preview request speak.
+    savedChatStore: 'opencode-sqlite',
+    paneChatDialect: 'opencode-tui',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' }, predictProfile: undefined },
     // Pages its own transcript on PageUp/PageDown (`messages_page_up/down`) and ignores
     // SGR wheel reports, and its TUI runs on the alternate screen (1.18.31: tmux
@@ -886,6 +893,8 @@ const CODEX: CliEntry = {
     // never 1, so the width is not a function of the pane.
     transcriptGutter: 2,
     transcript: 'codex-rollout',
+    // The same rollout store browses a Codex workspace's saved chats.
+    savedChatStore: 'codex-rollout',
     altScreen: 'strip-full',
     echo: { policy: 'predict', anchor: { kind: 'cursor' }, predictProfile: 'codex' },
     wheelForward: { mode: 'always' }, // 0.163.0 fullscreen: measured SGR scrolling; require observed tracking
@@ -1131,6 +1140,11 @@ const ANTIGRAVITY: CliEntry = {
     // The chat view previews this CLI's pane behind a guarded pane composer: agy keeps
     // no transcript Codeman can read, so the conversation comes off the screen.
     chatPreview: true,
+    // The pane chrome dialect (guarded composer + preview parse) and the summaries
+    // store (`~/.gemini/antigravity-cli`, agent-saved-history.ts) that browses an
+    // Antigravity workspace's saved chats.
+    paneChatDialect: 'antigravity-tui',
+    savedChatStore: 'antigravity-sqlite',
     echo: { policy: 'buffer', anchor: { kind: 'cursor' } },
     // Measured on a live `agy` 1.3.3 pane (capture-pane every second through a prose turn
     // and a shell-call turn, plus the raw PTY stream, 2026-10-11). A running turn animates

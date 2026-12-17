@@ -5,9 +5,10 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ChatToolLog, type ChatToolCall } from './chat-tool-history.js';
 
-export type SavedAgent = 'opencode' | 'antigravity';
+/** The SQLite store formats `readSavedAgentHistory` speaks; a registry `savedChatStore` value. */
+export type SavedChatStore = 'opencode-sqlite' | 'antigravity-sqlite';
 export interface SavedAgentRequest {
-  mode: SavedAgent;
+  store: SavedChatStore;
   workingDir: string;
   conversationId?: string;
   toolId?: string;
@@ -24,8 +25,8 @@ export interface SavedMessage {
   text: string;
 }
 
-export function validSavedConversationId(mode: SavedAgent, id: string): boolean {
-  return mode === 'opencode'
+export function validSavedConversationId(store: SavedChatStore, id: string): boolean {
+  return store === 'opencode-sqlite'
     ? /^ses_[a-zA-Z0-9_-]{1,100}$/.test(id)
     : /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
 }
@@ -177,8 +178,8 @@ function savedResult(history: { messages: SavedMessage[]; tools: ChatToolCall[] 
 }
 
 export async function readSavedAgentHistory(query: SavedAgentRequest, home = homedir()) {
-  const { mode, conversationId, toolId } = query;
-  if (conversationId && !validSavedConversationId(mode, conversationId)) return null;
+  const { store, conversationId, toolId } = query;
+  if (conversationId && !validSavedConversationId(store, conversationId)) return null;
   const dir = resolve(query.workingDir);
   // Dynamic import: on older Node 22 builds without node:sqlite, leave the
   // existing terminal view alone instead of failing Codeman startup.
@@ -193,7 +194,7 @@ export async function readSavedAgentHistory(query: SavedAgentRequest, home = hom
       close(): void;
     };
   };
-  const dbPath = mode === 'opencode'
+  const dbPath = store === 'opencode-sqlite'
     ? join(process.env.XDG_DATA_HOME || join(home, '.local', 'share'), 'opencode', 'opencode.db')
     : join(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db');
   if (!existsSync(dbPath)) {
@@ -202,21 +203,21 @@ export async function readSavedAgentHistory(query: SavedAgentRequest, home = hom
   }
   const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
   try {
-    const entries = mode === 'opencode'
+    const entries = store === 'opencode-sqlite'
       ? db.prepare('SELECT id, title, time_updated AS updated FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 100')
       : db.prepare("SELECT conversation_id AS id, title, last_modified_time AS updated FROM conversation_summaries WHERE coalesce(parent_conversation_id,'') = '' AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(workspace_uris) THEN workspace_uris ELSE '[]' END) WHERE value = ?) ORDER BY last_modified_time DESC LIMIT 100");
-    const location = mode === 'opencode' ? dir : pathToFileURL(dir).href;
+    const location = store === 'opencode-sqlite' ? dir : pathToFileURL(dir).href;
     let selectedId = conversationId;
     if (!selectedId) {
       if (query.live !== true) {
-        return { conversations: (entries.all(location) as unknown as SavedRow[]).filter((r) => validSavedConversationId(mode, r.id)) };
+        return { conversations: (entries.all(location) as unknown as SavedRow[]).filter((r) => validSavedConversationId(store, r.id)) };
       }
       const row = db.prepare('SELECT id FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 1').get(dir) as { id?: unknown } | undefined;
       const liveId = typeof row?.id === 'string' ? row.id : '';
-      if (!liveId || !validSavedConversationId(mode, liveId)) return { messages: [], tools: [] };
+      if (!liveId || !validSavedConversationId(store, liveId)) return { messages: [], tools: [] };
       selectedId = liveId;
     }
-    if (mode === 'opencode') {
+    if (store === 'opencode-sqlite') {
       const row = db.prepare('SELECT 1 FROM session WHERE id = ? AND directory = ? AND parent_id IS NULL').get(selectedId, dir);
       if (!row) return null;
       const parts = db.prepare(

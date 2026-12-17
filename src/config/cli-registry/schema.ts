@@ -348,6 +348,14 @@ const capabilitiesSchema = z
     // The chat view previews the pane (guarded composer) instead of reading a transcript.
     // Optional: absent means transcript chat or none, the safe default.
     chatPreview: z.boolean().optional(),
+    // The TUI dialect of the pane's chat chrome (guarded composer + pane preview parse).
+    // Optional: absent means Codeman neither stages pane prompts nor parses a preview.
+    paneChatDialect: z.enum(['opencode-tui', 'antigravity-tui']).optional(),
+    // The durable store of past conversations Codeman can read read-only.
+    // Optional: absent means no saved-history browsing.
+    savedChatStore: z
+      .enum(['claude-jsonl', 'codex-rollout', 'opencode-sqlite', 'antigravity-sqlite'])
+      .optional(),
     keyboardAccessory: z.enum(['agent', 'shell']),
     privilegedCommandGate: z.boolean(),
     startMode: z.enum(['interactive', 'shell']),

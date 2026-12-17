@@ -689,6 +689,20 @@ export interface CliCapabilities {
    * chat eligibility at all where it does not.
    */
   chatPreview?: boolean;
+  /**
+   * The dialect of this CLI's TUI pane-chat chrome — the composer a guarded pane chat
+   * prompt is staged into (session.ts) and the rows a pane preview is parsed from
+   * (response-viewer-transcript.ts). A value names the TUI format, never a CLI id,
+   * and both call sites dispatch on it; absent means Codeman speaks neither.
+   */
+  paneChatDialect?: 'opencode-tui' | 'antigravity-tui';
+  /**
+   * The durable store the CLI keeps its PAST conversations in and Codeman can read
+   * read-only (`agent-saved-history.ts` and the chat-history routes): the value names
+   * the store's format, mirroring `transcript`, and the saved-history routes dispatch
+   * on it. Absent means no saved-history browsing for that CLI.
+   */
+  savedChatStore?: 'claude-jsonl' | 'codex-rollout' | 'opencode-sqlite' | 'antigravity-sqlite';
   keyboardAccessory: 'agent' | 'shell';
   /** Multi-user: this CLI is a raw shell, so its commands need the privileged gate. */
   privilegedCommandGate: boolean;

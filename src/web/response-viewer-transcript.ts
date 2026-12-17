@@ -523,16 +523,17 @@ export function parseExternalCliTranscript(
  * Best-effort, read-only view of the currently visible pane. Do not retain snapshots as
  * history: full-screen repaints, scrolling and resizing can reuse or hide the same rows.
  * Require recognizable composer chrome to avoid treating a menu or splash as conversation.
+ * The dialect is the CLI registry's `paneChatDialect` value, never a run-mode id.
  */
 function lastPaneRow(rows: readonly string[], match: (row: string) => boolean, end = rows.length): number {
   for (let i = end - 1; i >= 0; i -= 1) if (match(rows[i] ?? '')) return i;
   return -1;
 }
 
-export function parseChatPanePreview(screen: string, mode: string): ResponseViewerTranscriptBlock[] {
+export function parseChatPanePreview(screen: string, dialect: 'opencode-tui' | 'antigravity-tui'): ResponseViewerTranscriptBlock[] {
   const rows = cleanTerminalTranscript(screen.slice(-64 * 1024)).split('\n');
   const blocks: ResponseViewerTranscriptBlock[] = [];
-  if (mode === 'antigravity') {
+  if (dialect === 'antigravity-tui') {
     const footer = lastPaneRow(rows, (row) => /^\s*(?:\? for shortcuts\b|esc to cancel\b)/i.test(row));
     if (footer < 0) return [];
     const composer = lastPaneRow(rows, (row) => /^>\s*$/.test(row), footer);
@@ -553,7 +554,7 @@ export function parseChatPanePreview(screen: string, mode: string): ResponseView
     pushBlock(blocks, 'response', body);
     return blocks.slice(blocks.findIndex((block) => block.kind === 'prompt'));
   }
-  if (mode !== 'opencode') return [];
+  if (dialect !== 'opencode-tui') return [];
   const bottom = lastPaneRow(rows, (row) => /^\s*╹▀+/.test(row));
   if (bottom < 0) return [];
   // The composer ends at the lower box edge. Drop all its rows, including unsent text.
