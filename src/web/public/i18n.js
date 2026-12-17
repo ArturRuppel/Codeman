@@ -277,8 +277,8 @@
     'Preview of the visible pane. Use Terminal to send messages or see more.': '当前窗格预览。使用终端发送消息或查看更多。',
     'No conversation is visible in the pane.': '当前窗格中没有可见对话。',
     'Open supported sessions in Chat view': '以聊天视图打开受支持的会话',
-    'Read Claude and Codex conversations or preview the visible OpenCode and Antigravity pane. Each session remembers its view. Not on phones.':
-      '阅读 Claude 和 Codex 对话，或预览 OpenCode 和 Antigravity 当前窗格。每个会话记住自己的视图。手机上不可用。',
+    'Read Claude, Codex and OpenCode conversations or preview the visible Antigravity pane. Each session remembers its view. Not on phones.':
+      '阅读 Claude、Codex 和 OpenCode 对话，或预览 Antigravity 当前窗格。每个会话记住自己的视图。手机上不可用。',
     'Show the Chat / Terminal switch': '显示聊天 / 终端开关',
     'Show the Chat / Terminal switch in supported terminals. The switch is always visible in Chat. Not on phones.':
       '在受支持的终端显示聊天 / 终端开关。聊天视图始终显示开关。手机上不可用。',

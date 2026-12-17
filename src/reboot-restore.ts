@@ -37,7 +37,7 @@
  * pane died outright.
  *
  * @dependencies types (SessionState), config/cli-registry
- * @consumedby web/server (plan build at boot), web/routes/reboot-restore-routes
+ * @consumedby web/server (plan build at boot, with codex-transcript's thread ids), web/routes/reboot-restore-routes
  *
  * @module reboot-restore
  */
@@ -110,6 +110,44 @@ export function resolveResumeConversationId(state: SessionState): string {
   return chainTail || state.resumeSessionId || state.id;
 }
 
+/** The record's `<Mode>Config` object, where the registry says this CLI keeps one. */
+function legacyConfigOf(state: SessionState): { field: string; key: string; bag?: Record<string, unknown> } | null {
+  const entry = getCli(state.mode ?? 'claude');
+  const field = entry?.launch.legacyConfigField;
+  if (!entry || !field) return null;
+  const raw = (state as unknown as Record<string, unknown>)[field];
+  return {
+    field,
+    // The registry's `resumeId` param, under the legacy name that object spells it with.
+    key: entry.launch.legacyConfigAliases?.resumeId ?? 'resumeId',
+    bag: raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : undefined,
+  };
+}
+
+/**
+ * The conversation a record's own `<Mode>Config` says the pane was launched to
+ * resume (`codexConfig.resumeSessionId` for codex), or undefined.
+ */
+export function legacyResumeIdFor(state: SessionState): string | undefined {
+  const legacy = legacyConfigOf(state);
+  const value = legacy?.bag?.[legacy.key];
+  return typeof value === 'string' && value ? value : undefined;
+}
+
+/**
+ * The `Session` constructor fields that make a rebuilt pane resume `conversationId`.
+ *
+ * A CLI that keeps its launch params in a `<Mode>Config` object gets the record's
+ * object back with the resume param set in it, so its model, effort and the rest
+ * are relaunched as they were (the caller clamps the privileged ones for the
+ * owner); claude, which declares none, takes the top-level `resumeSessionId`.
+ */
+export function resumeLaunchFields(state: SessionState, conversationId: string): Record<string, unknown> {
+  const legacy = legacyConfigOf(state);
+  if (!legacy) return { resumeSessionId: conversationId };
+  return { [legacy.field]: { ...legacy.bag, [legacy.key]: conversationId } };
+}
+
 /**
  * Why one session was passed over. Reported for logging and shown to the user.
  *
@@ -129,6 +167,8 @@ export interface RebootRestoreRejection {
     | 'remote-or-docker'
     | 'adopted'
     | 'unsupported-mode'
+    /** The CLI keeps a store the caller can read, and it did not name this pane's conversation exactly. */
+    | 'conversation-unknown'
     | 'no-working-dir'
     | 'workspace-missing'
     | 'workspace-forbidden'
@@ -161,6 +201,59 @@ export interface RebootRestorePlan {
 }
 
 /**
+ * Why the record ALONE rules a dead session out, before anything is read from
+ * disk or from a CLI's own store; `null` when it does not. `planRebootRestore()`
+ * applies it first, and the boot pass applies it before it reads a codex store,
+ * so a stopped, crash-looping, remote or adopted record never costs a store read.
+ */
+export function recordRejection(state: SessionState): RebootRestoreRejection['reason'] | null {
+  if (!RESTORABLE_STATUSES.has(state.status)) {
+    // A pinned kill was demoted to `stopped`. Reviving it would undo the kill.
+    return 'intentionally-ended';
+  }
+  if (state.pid === null || state.pid === undefined) {
+    // No attach process when the record was last written: the session never
+    // started, or its pane died outright rather than its agent exiting inside a
+    // surviving pane. Either way there was nothing running to bring back.
+    //
+    // ⚠️ This does NOT catch a session the user ended with `/exit`. See the
+    // module header: that leaves the pid in place, because the pid is the tmux
+    // attach process and `remain-on-exit` keeps it alive. The `paneExit` check
+    // below catches it instead.
+    //
+    // Conservative on purpose. A session that somehow persisted no pid while
+    // genuinely running is not offered, and its conversation stays reachable
+    // from the Resume list, which is where every session would be without this
+    // feature.
+    return 'not-running';
+  }
+  if (isCleanPaneExit(state.paneExit)) {
+    // The user ended the agent, and the clean-exit sweep would have closed the
+    // session had the power not gone first (Ark0N/Codeman#446). The same
+    // explicit-0 rule applies: an absent status is unknown, not clean.
+    return 'agent-exited';
+  }
+  if (state.respawnBlocked === true) {
+    // The crash-loop breaker tripped on this pane. Re-creating it restarts the loop.
+    return 'respawn-blocked';
+  }
+  if (state.remote || state.docker) {
+    // Both need another host or a container to be up, which a just-booted machine
+    // cannot promise. The remote reconnect watcher owns the remote case already.
+    return 'remote-or-docker';
+  }
+  if (state.adopt) {
+    // ⚠️ Same family as the rule above, different reason. Codeman never started the
+    // process this session wrapped: all it ever had was an attach command. Replaying
+    // that builds a connection to a foreign session that a reboot has almost certainly
+    // taken with it, and, worse, the rebuilt tab would present whatever the attach
+    // lands on as a session we restored, passing someone else's work off as ours.
+    return 'adopted';
+  }
+  return null;
+}
+
+/**
  * Split the sessions reconciliation just killed into the ones a reboot restore
  * may offer and the ones it must leave alone.
  *
@@ -171,11 +264,18 @@ export interface RebootRestorePlan {
  *   session can outlive its deleted repo, and rebuilding one there would scaffold
  *   an empty tree. The caller owns the disk access; the click re-checks, because
  *   a repo can be deleted between the boot and the click.
+ * @param nativeConversationIds The conversation each dead pane of a CLI whose
+ *   history is NOT the claude-jsonl store was holding, read by the caller from
+ *   that CLI's own store (codex today: `resolveCodexPaneThreads()`). An id means
+ *   the store named the pane's conversation exactly; `null` means the caller
+ *   looked and could not, and the session is not offered; a session the map does
+ *   not mention is a CLI the caller has no reader for.
  */
 export function planRebootRestore(
   deadSessionIds: readonly string[],
   persisted: Readonly<Record<string, SessionState>>,
-  workspaceExists: (workingDir: string) => boolean
+  workspaceExists: (workingDir: string) => boolean,
+  nativeConversationIds: ReadonlyMap<string, string | null> = new Map()
 ): RebootRestorePlan {
   const restore: RebootRestoreEntry[] = [];
   const skipped: RebootRestoreRejection[] = [];
@@ -187,63 +287,26 @@ export function planRebootRestore(
       skipped.push({ sessionId, reason: 'no-persisted-record' });
       continue;
     }
-    if (!RESTORABLE_STATUSES.has(state.status)) {
-      // A pinned kill was demoted to `stopped`. Reviving it would undo the kill.
-      skipped.push({ sessionId, reason: 'intentionally-ended' });
+    const recordReason = recordRejection(state);
+    if (recordReason) {
+      skipped.push({ sessionId, reason: recordReason });
       continue;
     }
-    if (state.pid === null || state.pid === undefined) {
-      // No attach process when the record was last written: the session never
-      // started, or its pane died outright rather than its agent exiting inside a
-      // surviving pane. Either way there was nothing running to bring back.
-      //
-      // ⚠️ This does NOT catch a session the user ended with `/exit`. See the
-      // module header: that leaves the pid in place, because the pid is the tmux
-      // attach process and `remain-on-exit` keeps it alive. The `paneExit` check
-      // below catches it instead.
-      //
-      // Conservative on purpose. A session that somehow persisted no pid while
-      // genuinely running is not offered, and its conversation stays reachable
-      // from the Resume list, which is where every session would be without this
-      // feature.
-      skipped.push({ sessionId, reason: 'not-running' });
-      continue;
-    }
-    if (isCleanPaneExit(state.paneExit)) {
-      // The user ended the agent, and the clean-exit sweep would have closed the
-      // session had the power not gone first (Ark0N/Codeman#446). The same
-      // explicit-0 rule applies: an absent status is unknown, not clean.
-      skipped.push({ sessionId, reason: 'agent-exited' });
-      continue;
-    }
-    if (state.respawnBlocked === true) {
-      // The crash-loop breaker tripped on this pane. Re-creating it restarts the loop.
-      skipped.push({ sessionId, reason: 'respawn-blocked' });
-      continue;
-    }
-    if (state.remote || state.docker) {
-      // Both need another host or a container to be up, which a just-booted machine
-      // cannot promise. The remote reconnect watcher owns the remote case already.
-      skipped.push({ sessionId, reason: 'remote-or-docker' });
-      continue;
-    }
-    if (state.adopt) {
-      // ⚠️ Same family as the rule above, different reason. Codeman never started the
-      // process this session wrapped: all it ever had was an attach command. Replaying
-      // that builds a connection to a foreign session that a reboot has almost certainly
-      // taken with it, and, worse, the rebuilt tab would present whatever the attach
-      // lands on as a session we restored, passing someone else's work off as ours.
-      skipped.push({ sessionId, reason: 'adopted' });
-      continue;
-    }
-    // Capability, not a CLI id: this pass resumes by handing the CLI a conversation
-    // id through the top-level `resumeSessionId`, which only a CLI whose history the
-    // claude-jsonl reader understands can consume that way. Others carry their thread
-    // id in their own `<Mode>Config`, which this pass does not thread through.
-    if (getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'claude-jsonl') {
+    // Capability, not a CLI id. A claude-jsonl CLI resumes from the record alone
+    // (`resolveResumeConversationId()`). Any other CLI is offered only when the caller
+    // read its own store and named the conversation (`nativeConversationIds`); the
+    // route then hands the id to the CLI through its `<Mode>Config` resume param.
+    const nativeConversationId = nativeConversationIds.get(sessionId);
+    if (
+      getCli(state.mode ?? 'claude')?.capabilities.transcript !== 'claude-jsonl' &&
+      nativeConversationId === undefined
+    ) {
       skipped.push({ sessionId, reason: 'unsupported-mode' });
       continue;
     }
+    // The workspace before the store's answer: a codex session whose folder is gone
+    // is reported as `workspace-missing`, the reason the user can act on, rather
+    // than as `conversation-unknown` (the boot pass does not walk the store for it).
     if (!state.workingDir) {
       skipped.push({ sessionId, reason: 'no-working-dir' });
       continue;
@@ -252,13 +315,20 @@ export function planRebootRestore(
       skipped.push({ sessionId, reason: 'workspace-missing' });
       continue;
     }
+    if (nativeConversationId === null) {
+      // The store had no exact answer: no rollout, two that tie, one in another
+      // directory. Resuming the wrong conversation is worse than not offering one,
+      // and the conversation stays reachable from the Resume list.
+      skipped.push({ sessionId, reason: 'conversation-unknown' });
+      continue;
+    }
     restore.push({
       sessionId,
       name: state.name,
       workingDir: state.workingDir,
       owner: state.owner,
       mode: state.mode ?? 'claude',
-      resumeConversationId: resolveResumeConversationId(state),
+      resumeConversationId: nativeConversationId ?? resolveResumeConversationId(state),
       state,
     });
   }

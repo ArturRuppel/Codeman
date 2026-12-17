@@ -1262,6 +1262,30 @@ the caller's case space, a linked case's exact path, or a Claude worktree of eit
 session, the create response carries `tabLayout` as it does for `tabGroupId`. Deleting the
 case forgets the value; existing sessions never move.
 
+## Reattaching a Docker session
+
+`POST /api/v1/sessions/:id/reattach` reopens a Codeman-managed Docker session
+after a detach while its original tmux pane is still running. Use the original
+Codeman session ID, such as `sessionId` from `GET /api/v1/sessions/unified`.
+The endpoint attaches to the existing pane without launching an agent. A
+reattached session gets back its respawn controller and Ralph tracker, as it would
+after a server restart.
+
+The optional JSON body is `{ workingDir?: string }`. If the caller has only a
+transcript and the server has no session record for the ID, `workingDir` lets the
+server recognize a Docker workspace and refuse recovery when it cannot identify
+the original session.
+
+| HTTP | Result | Meaning |
+| ---- | ------ | ------- |
+| 200 | `data: { session }` | The Docker session was reattached or was already live. The returned session has the original ID. |
+| 200 | `data: {}` | There is no Docker session to reattach. A client may continue its normal history-resume flow. |
+| 400 | `INVALID_INPUT` | `workingDir` is not a valid path. |
+| 422 | `OPERATION_FAILED` | Reattachment was refused, for example because the original pane is unavailable, the history path matches a Docker case without an identifiable session, or the Docker case list could not be read (a client must not fall back to a host launch then). |
+| 404 | `NOT_FOUND` | The caller cannot access the session under the multi-user ownership rules. |
+
+These results use the standard [response envelope](#response-envelope).
+
 ## Adopting a foreign tmux session
 
 A tmux session someone started by hand (`tmux new -s work`) lives on its own socket,
@@ -1391,9 +1415,11 @@ destroyed and holds that plan in memory, and these endpoints let a client offer
 it to the user. Nothing creates a pane until the user asks: the boot-time reboot
 heuristic decides whether to ASK, never whether to act.
 
-Claude-mode sessions only (others carry their conversation id in their own
-config object); remote and docker sessions are never offered, because both need
-another host or container to be up. The plan is in-memory, so a server restart
+Claude and Codex sessions. A Codex session is offered only when codex's own
+rollout store names the conversation that pane was holding exactly (the pane's
+originator stamp, or the thread it was launched to resume); otherwise it is left
+to the Resume list. Other CLIs are not offered. Remote and docker sessions are
+never offered, because both need another host or container to be up. The plan is in-memory, so a server restart
 drops it and the offer is gone; the conversations themselves are unaffected,
 since they live in the CLI's own transcript store and stay reachable from the
 Resume list. A plan nobody spends expires after 24 hours.
@@ -1407,7 +1433,8 @@ Resume list. A plan nobody spends expires after 24 hours.
 - `POST /api/v1/reboot-restore/restore` with `{ sessionIds?: string[] }` (omit
   to restore everything the caller can see) → `{ restored: RestorableSession[],
   skipped: { sessionId, reason }[] }`. `reason` is one of `workspace-missing`
-  (the directory is gone), `workspace-forbidden` (in multi-user mode it is
+  (the directory is gone, is no longer a directory, or sits on a mount that did
+  not answer a bounded probe; the entry stays on offer), `workspace-forbidden` (in multi-user mode it is
   outside the workspace of the user the session belongs to, re-checked against
   that owner's current grant rather than the caller's), `already-live` (the conversation is already
   open, typically resumed by hand from the Resume list), `capacity-reached`
@@ -1830,7 +1857,7 @@ Only replies from `allowedUserIds`, in `guildId`, inside a thread the bridge cre
 
 ## Diagnostics
 
-`GET /api/doctor[?category=core|office|other]` returns the `codeman doctor --json` report (`platform`, `summary`, `tools[]` with `status` `ok` \| `missing` \| `outdated` \| `skipped` \| `error`, `version`, `path`, `installHint`). The probe engine is synchronous, so it runs in a child process of the same entry script, never on the server's event loop (30 s timeout). It names install paths and versions, so it is admin only in multi-user mode (`403`). `400` for an unknown category, `500` if the child produces no report.
+`GET /api/doctor[?category=core|office|other]` returns the `codeman doctor --json` report (`platform`, `summary`, `tools[]` with `status` `ok` \| `missing` \| `outdated` \| `skipped` \| `error`, `version`, `path`, `installHint`). A LibreOffice that answers `--version` is also given a test conversion; when no PDF comes out (LibreOffice exits 0 on a failed conversion) its row is `error` with the reason in `reason`. The probe engine is synchronous, so it runs in a child process of the same entry script, never on the server's event loop (30 s timeout). It names install paths and versions, so it is admin only in multi-user mode (`403`). `400` for an unknown category, `500` if the child produces no report.
 
 ## Local model
 

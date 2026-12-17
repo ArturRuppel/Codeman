@@ -15,7 +15,7 @@ import { compareVersions } from './utils/dependency-checker.js';
 import { dataPath } from './config/instance.js';
 import { getCli } from './config/cli-registry/registry.js';
 import { applyRootValues, describeRootValueChanges } from './config/cli-registry/root-launch.js';
-import { serverRunsAsRoot } from './utils/server-uid.js';
+import { serverRootRefusesBypass } from './utils/server-uid.js';
 
 /** Narrow a registry value back to the wire type; anything else keeps the caller's own mode. */
 function isClaudeMode(value: unknown): value is ClaudeMode {
@@ -30,16 +30,18 @@ function isClaudeMode(value: unknown): value is ClaudeMode {
  * `rootValue` (`normal`): Claude Code exits on `--dangerously-skip-permissions` under uid 0.
  * The tmux path applies the same registry data through `serverRootSpawnOptions()`; this is
  * its counterpart for the two launches that never reach the argv engine. Pure: the caller
- * says whether the server is root, and `onChange` gets the log line when the mode moved.
+ * says whether a root server refuses the bypass here (root without an admin-set
+ * `IS_SANDBOX=1`), and `onChange` gets the log line when the mode moved. These children
+ * inherit the server's own environment, so an honoured `IS_SANDBOX=1` reaches them as is.
  */
 export function directLaunchClaudeMode(
   claudeMode: ClaudeMode,
-  runsAsRoot: boolean,
+  refusesBypass: boolean,
   onChange?: (line: string) => void
 ): ClaudeMode {
   const launch = getCli('claude')?.launch;
   if (!launch) return claudeMode;
-  const { params, changes } = applyRootValues(launch, { claudeMode }, runsAsRoot);
+  const { params, changes } = applyRootValues(launch, { claudeMode }, refusesBypass);
   const effective = params.claudeMode;
   if (changes.length === 0 || !isClaudeMode(effective)) return claudeMode;
   onChange?.(describeRootValueChanges('A directly started Claude Code process', changes));
@@ -52,10 +54,11 @@ export function directLaunchClaudeMode(
  *
  * ⚠️ Both direct launches (`buildInteractiveArgs`, `buildPromptArgs`) get their flags here,
  * so this is where the root downgrade is applied for them: see `directLaunchClaudeMode`.
- * The uid is asked at call time (`serverRunsAsRoot()`), never cached.
+ * Asked at call time through `serverRootRefusesBypass()` (root without an admin-set
+ * `IS_SANDBOX=1`), never cached.
  */
 function buildPermissionArgs(configuredMode: ClaudeMode, allowedTools?: string): string[] {
-  const claudeMode = directLaunchClaudeMode(configuredMode, serverRunsAsRoot(), (line) =>
+  const claudeMode = directLaunchClaudeMode(configuredMode, serverRootRefusesBypass(), (line) =>
     console.warn(`[Session] ${line}`)
   );
   switch (claudeMode) {

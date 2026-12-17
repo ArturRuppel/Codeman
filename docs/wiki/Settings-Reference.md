@@ -126,12 +126,12 @@ stores those diffs (secrets included) under `~/.codeman/edit-history/`; see
 Under **Panels**, **Open supported sessions in Chat view** (per device, off by default,
 available on tablets and desktops) picks the initial view:
 
-- Local and Docker **Claude Code**, and local **Codex**, have a scrollable transcript with a message box.
-- **OpenCode** and **Antigravity** show a preview of the visible tmux pane, not a conversation archive.
-  Local **OpenCode** also accepts short, single-line messages when the terminal composer is empty and
-  ready. Use **Terminal** for longer messages, attachments, or dialogs. **Antigravity** is read-only.
-- Adopted sessions, remote Claude/Codex sessions, phones, tiles, and the second pane of a split
-  stay terminal-only.
+- Local and Docker **Claude Code**, local **Codex**, and local **OpenCode** have a scrollable
+  transcript with a message box.
+- **Antigravity** shows a preview of the visible tmux pane, not a conversation archive, and is
+  read-only. Use **Terminal** for attachments, or dialogs.
+- Adopted sessions, remote Claude/Codex/OpenCode sessions, phones, tiles, and the second pane
+  of a split stay terminal-only.
 
 The terminal stays mounted underneath Chat. Each session remembers its choice in this browser.
 Use **Jump to latest** when reading further up, and the **Terminal** button to return to the pane.

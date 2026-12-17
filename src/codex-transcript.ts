@@ -40,17 +40,24 @@
  * The shapes, the injected-context rule and the store location live in
  * `codex-rollout-format.ts`, shared with the offline reader `local-history.ts`.
  *
+ * ## Reboot restore
+ *
+ * `resolveCodexPaneThreads()` reuses the same listing, head reader, parser and
+ * identity cache to name the thread each dead codex pane was holding, exactly or
+ * not at all, for `planRebootRestore()`.
+ *
  * @module codex-transcript
  */
 
-import { open, readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { open, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 
 import {
   codexMessageFromLine,
   codexSessionsRoot,
   isCodexInjectedContext as isInjectedContext,
 } from './codex-rollout-format.js';
+import { probePathKind } from './utils/bounded-path-probe.js';
 import { LRUMap } from './utils/lru-map.js';
 
 /** Covers `session_meta` (~19 KiB) plus the first user message (~69 KiB behind it). */
@@ -104,11 +111,45 @@ export interface CodexHistorySession {
 interface RolloutIdentity {
   threadId?: string;
   cwd?: string;
-  /** `'subagent'` marks a thread codex spawned for itself. */
+  /**
+   * `session_meta.thread_source`, except that a `{ subagent: ... }` source reads
+   * as `'subagent'`: guardian reviews stamp that object AND
+   * `thread_source: 'guardian_review'`.
+   */
   threadSource?: string;
+  /** `session_meta.source` when it is a plain string: `'cli'`, `'vscode'`, `'exec'`. */
+  sessionSource?: string;
   /** `codeman_<sessionId>` for a pane Codeman spawned; codex's own default otherwise. */
   originator?: string;
   firstPrompt?: string;
+}
+
+/**
+ * A thread codex spawned for itself: a `thread_spawn` worker or a guardian review.
+ * Guardian reviews normally carry the `{ subagent: ... }` source object as well, but
+ * `thread_source: 'guardian_review'` alone is enough: such a thread inherits the
+ * originator of the pane that asked for it, so letting it through would hand that
+ * pane's conversation to the review.
+ */
+function isCodexSpawnedThread(identity: RolloutIdentity): boolean {
+  return identity.threadSource === 'subagent' || identity.threadSource === 'guardian_review';
+}
+
+/**
+ * A rollout nobody resumes: a thread codex spawned for itself (`thread_spawn`
+ * workers, guardian reviews), or a non-interactive `codex exec` run. Exec runs
+ * stamp `thread_source: 'user'` like a conversation, so they are told apart by
+ * `source` / `originator`. A blocklist on purpose: `cli`, `vscode` and any host
+ * codex adds later stay visible.
+ *
+ * `session_meta` is written once, so an exec run that someone later continues
+ * with `codex resume <id>` (in the TUI, or in a Codeman pane through
+ * `codexConfig.resumeSessionId`) still reads as exec and stays out of Past
+ * Sessions. Accepted: it is rare, and the alternative is reading every rollout
+ * past its head.
+ */
+function isInternalRollout(identity: RolloutIdentity): boolean {
+  return isCodexSpawnedThread(identity) || identity.sessionSource === 'exec' || identity.originator === 'codex_exec';
 }
 
 /**
@@ -123,10 +164,21 @@ interface RolloutIdentity {
  * search-index refresh can land in that window — so the row reads as having no
  * prompt until a restart. `shouldCacheIdentity()` is the guard.
  *
- * Bounded, unlike a plain Map: this process runs for days and every sub-agent
+ * Bounded, unlike a plain Map: this process runs for days and every new
  * rollout adds an entry. Same reason and same size as `codexRolloutMetaCache`.
+ * Rollouts that are never shown go to `internalRollouts` instead.
  */
 const identityCache = new LRUMap<string, RolloutIdentity>({ maxSize: 4096 });
+
+/**
+ * Paths of rollouts `isInternalRollout()` leaves out, cached apart from
+ * `identityCache` and on first sight: one is never shown, so a prompt written
+ * later cannot change anything. Kept apart because a real store holds thousands
+ * of `codex exec` runs; in `identityCache` they would evict the identities of the
+ * rows that ARE shown and, past its bound, have every head re-read on every
+ * scan. An entry is only a path, so this bound can be far larger.
+ */
+const internalRollouts = new LRUMap<string, true>({ maxSize: 65536 });
 
 /**
  * Is this identity settled enough to keep?
@@ -209,7 +261,7 @@ function parseIdentity(head: string): RolloutIdentity {
         session_id?: string;
         cwd?: string;
         thread_source?: string;
-        source?: { subagent?: unknown };
+        source?: unknown;
         originator?: string;
         type?: string;
         role?: string;
@@ -227,7 +279,11 @@ function parseIdentity(head: string): RolloutIdentity {
     if (entry.type === 'session_meta' && p) {
       out.threadId ??= p.id || p.session_id;
       out.cwd ??= p.cwd;
-      out.threadSource ??= p.source?.subagent ? 'subagent' : p.thread_source;
+      const source = p.source;
+      const subagent =
+        typeof source === 'object' && source !== null && Boolean((source as { subagent?: unknown }).subagent);
+      out.threadSource ??= subagent ? 'subagent' : p.thread_source;
+      if (typeof source === 'string') out.sessionSource ??= source;
       out.originator ??= p.originator;
     } else if (entry.type === 'turn_context' && p) {
       out.cwd ??= p.cwd;
@@ -290,26 +346,34 @@ async function listRollouts(root: string): Promise<Array<{ path: string; mtimeMs
 /**
  * Codex conversations on this host, newest first, for the unified session list.
  *
- * Sub-agent threads are left out: codex spawns them for itself, they are not
- * something a person picks back up, and on a real store they outnumber the
- * threads that are.
+ * Sub-agent threads (guardian reviews included) and `codex exec` runs are left
+ * out: they are not something a person picks back up, and on a real store they
+ * outnumber the threads that are, enough to fill `MAX_ROLLOUTS` on their own.
+ * Guardian reviews also carry the originator of the pane that asked for them,
+ * so leaving them in would let `codexThreadBySessionId()` fold the pane onto
+ * the review.
  */
-export async function scanCodexSessionsHistory(options?: { workingDir: string; limit: number }): Promise<CodexHistorySession[]> {
+export async function scanCodexSessionsHistory(): Promise<CodexHistorySession[]> {
   const files = await listRollouts(codexSessionsRoot());
   const out: CodexHistorySession[] = [];
 
   for (const file of files) {
-    if (out.length >= (options?.limit ?? MAX_ROLLOUTS)) break;
+    if (out.length >= MAX_ROLLOUTS) break;
 
+    if (internalRollouts.get(file.path)) continue;
     let identity = identityCache.get(file.path);
     if (!identity) {
       identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+      if (identity.threadId && isInternalRollout(identity)) {
+        internalRollouts.set(file.path, true);
+        continue;
+      }
       if (shouldCacheIdentity(identity, file.size)) identityCache.set(file.path, identity);
     }
-    if (!identity.threadId || identity.threadSource === 'subagent') continue;
+    if (!identity.threadId) continue;
     // A row with no directory has nowhere to resume INTO, and emitting an empty
     // one makes a click post `workingDir: ''`. omp drops such a row; so does this.
-    if (!identity.cwd || (options && identity.cwd !== options.workingDir)) continue;
+    if (!identity.cwd) continue;
 
     const lastPrompt =
       out.length < MAX_TAIL_READS ? parseLastPrompt(await readTail(file.path, file.size, TAIL_BYTES)) : undefined;
@@ -326,23 +390,6 @@ export async function scanCodexSessionsHistory(options?: { workingDir: string; l
   }
 
   return out;
-}
-
-/** An explicit native ID and exact workspace are necessary to read a saved chat.
- * Never use live pane timing/cwd heuristics to resolve a historical selection. */
-export async function findSavedCodexRollout(workingDir: string, conversationId: string): Promise<string | null> {
-  const id = conversationId.toLowerCase();
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return null;
-  let path: string | null = null;
-  for (const file of await listRollouts(codexSessionsRoot())) {
-    if (!file.path.toLowerCase().endsWith('-' + id + '.jsonl')) continue;
-    // Confirm with the on-disk header, not a filename or cache alone.
-    const identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
-    if (identity.cwd !== workingDir || identity.threadId?.toLowerCase() !== id || identity.threadSource === 'subagent') continue;
-    if (path !== null) return null;
-    path = file.path;
-  }
-  return path;
 }
 
 /**
@@ -368,7 +415,244 @@ export function codexThreadBySessionId(rows: CodexHistorySession[]): Map<string,
   return out;
 }
 
+/** One dead codex pane whose conversation a reboot restore would resume. */
+export interface CodexPaneThreadRequest {
+  /** The Codeman session id: the pane stamped `codeman_<sessionId>` into every rollout it created. */
+  sessionId: string;
+  /** The session's workspace. The rollout's own `cwd` must name the same directory. */
+  workingDir: string;
+  /** When the session was created, in ms. A rollout the pane created cannot be older. */
+  createdAt: number;
+  /** The thread the pane was launched to resume (`codexConfig.resumeSessionId`), if any. */
+  resumeId?: string;
+  /**
+   * The pane's last Enter (`SessionState.lastSubmitAt`), in ms; absent or 0 when it never
+   * submitted. A thread switched with `/resume` inside the TUI is neither an owned
+   * rollout nor the launch resume id, but the Enter that switched it, and every prompt
+   * after it, is later than the last write to the rollout the pane LEFT. So a chosen
+   * rollout written before this (by more than {@link SUBMIT_WRITE_TOLERANCE_MS}) is
+   * not the pane's thread, and the answer is `null`.
+   */
+  lastSubmitAt?: number;
+}
+
+/**
+ * Read budgets for {@link resolveCodexPaneThreads}. Prefix reads are the cheap
+ * negative test (a few KiB per rollout); head reads are the full `HEAD_BYTES`
+ * window the identity is parsed from. A request still undecided when either runs
+ * out resolves to `null`, never to a guess.
+ */
+export interface CodexPaneThreadBudget {
+  maxPrefixReads: number;
+  maxHeadReads: number;
+}
+
+/**
+ * Sized on a synthetic store of 36,000 rollouts (ten times a real one) with real-sized
+ * `session_meta` lines: a pane whose rollout was written shortly before the reboot is
+ * found within a few hundred prefix reads, and a pane the store holds nothing for stops
+ * at 5,000, about 3 s with a cold page cache, most of it listing the store.
+ */
+export const DEFAULT_CODEX_PANE_THREAD_BUDGET: Readonly<CodexPaneThreadBudget> = {
+  maxPrefixReads: 5_000,
+  maxHeadReads: 512,
+};
+
+/**
+ * Enough to hold `session_meta`'s keys up to and including `originator`, which
+ * real rollouts put 200 to 650 bytes in (codex 0.120 to 0.175); the base
+ * instructions follow it. A rollout whose prefix does not show the key falls
+ * through to a full head read rather than being judged on this window.
+ */
+const PREFIX_BYTES = 4096;
+
+/** A rollout created by a pane cannot predate the pane by more than clock skew. */
+const PANE_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * How much later than the chosen rollout's last write the pane's last Enter may be
+ * and still be the thread it was on. Codex writes the submitted message to the
+ * rollout as the turn starts, so a prompt sent to this thread leaves an mtime AFTER
+ * the stamp; the slack only covers an Enter that wrote nothing at once (a menu key,
+ * an approval answer) and filesystem timestamp granularity.
+ */
+export const SUBMIT_WRITE_TOLERANCE_MS = 5_000;
+
+const CODEX_THREAD_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Same directory: the exact spelling, or two spellings that resolve to one real path.
+ *
+ * Both paths are user-chosen (the session's workspace, and whatever `cwd` the rollout
+ * recorded), and this runs during boot, before the server listens, so neither is touched
+ * with an unbounded call: each is probed bounded first (#516), and anything but a
+ * directory that answered (absent, a file, a mount that stopped answering) is not a
+ * match, so the pane is not offered rather than the boot waiting on a dead mount.
+ */
+async function sameDirectory(a: string, b: string): Promise<boolean> {
+  const [ka, kb] = await Promise.all([probePathKind(a), probePathKind(b)]);
+  if (ka !== 'directory' || kb !== 'directory') return false;
+  if (a === b) return true;
+  const [ra, rb] = await Promise.all([realpath(a).catch(() => null), realpath(b).catch(() => null)]);
+  return ra !== null && ra === rb;
+}
+
+/**
+ * Which codex thread each dead pane was holding, for reboot restore. One walk of
+ * the store answers every request.
+ *
+ * The answer is EXACT or it is `null`. Two kinds of evidence count, and nothing
+ * else does (never the newest rollout in a directory, never cwd alone):
+ *
+ *  - a rollout whose `session_meta.originator` is this pane's `codeman_<id>`
+ *    (codex stamps CODEX_INTERNAL_ORIGINATOR_OVERRIDE there), not older than the
+ *    session, and not a sub-agent thread codex spawned for itself;
+ *  - the rollout of the thread the pane was launched to resume, found by its
+ *    file name, because a resumed rollout keeps its original `session_meta`.
+ *
+ * When both exist, or `/new` inside the TUI left several owned rollouts, the
+ * pane was on the one written last, which is the rule `codexThreadBySessionId()`
+ * applies. Two candidates written in the same millisecond, a candidate whose
+ * `cwd` is another directory, a candidate last written before the pane's last
+ * Enter (the pane moved to another thread with `/resume` inside the TUI, which
+ * leaves no originator stamp; see {@link CodexPaneThreadRequest.lastSubmitAt}),
+ * or a budget that ran out before the store was read far enough back all answer
+ * `null`, and the session is not offered. An aborted `options.signal` answers
+ * `null` for every pane and stops the walk at its next read.
+ *
+ * Bounded: the walk stops at the oldest session's creation time (minus clock
+ * skew), owned rollouts are recognised from a {@link PREFIX_BYTES} prefix, and
+ * only a prefix that names a pending pane, or does not show the key at all,
+ * costs a full head read.
+ */
+export async function resolveCodexPaneThreads(
+  requests: readonly CodexPaneThreadRequest[],
+  budget: CodexPaneThreadBudget = DEFAULT_CODEX_PANE_THREAD_BUDGET,
+  options: { signal?: AbortSignal } = {}
+): Promise<Map<string, string | null>> {
+  const allNull = () => new Map<string, string | null>(requests.map((r) => [r.sessionId, null]));
+  const out = allNull();
+  if (requests.length === 0) return out;
+  // A caller that gave up (the boot deadline) has answered null already; stop reading.
+  const aborted = () => options.signal?.aborted === true;
+
+  const files = await listRollouts(codexSessionsRoot());
+  if (aborted()) return allNull();
+  let prefixReads = 0;
+  let headReads = 0;
+
+  // Read once per call even when the shared cache declines it (a rollout with no
+  // prompt yet), so verifying a candidate never costs a second head read.
+  const readThisCall = new Map<string, RolloutIdentity>();
+  const identityOf = async (file: { path: string; size: number }): Promise<RolloutIdentity | null> => {
+    const known = readThisCall.get(file.path) ?? identityCache.get(file.path);
+    if (known) return known;
+    if (headReads >= budget.maxHeadReads) return null;
+    headReads++;
+    const identity = parseIdentity(await readHead(file.path, HEAD_BYTES));
+    if (shouldCacheIdentity(identity, file.size)) identityCache.set(file.path, identity);
+    readThisCall.set(file.path, identity);
+    return identity;
+  };
+
+  interface Pending {
+    req: CodexPaneThreadRequest;
+    floor: number;
+    needle: string;
+    originator: string;
+    /** The newest owned rollout seen so far. */
+    best?: { path: string; size: number; mtimeMs: number; threadId: string };
+    /** A second owned rollout with the same mtime as `best`. */
+    tie: boolean;
+    /** Owned rollouts older than `best` cannot change the answer. */
+    settled: boolean;
+  }
+  const pending: Pending[] = requests.map((req) => ({
+    req,
+    floor: req.createdAt - PANE_CLOCK_SKEW_MS,
+    needle: `"originator":"codeman_${req.sessionId}"`,
+    originator: `codeman_${req.sessionId}`,
+    tie: false,
+    settled: false,
+  }));
+
+  // Owned rollouts, newest first. `exhaustedAt` is the mtime of the rollout a
+  // budget ran out on: a request that rollout could still have changed answers null.
+  let exhaustedAt: number | undefined;
+  for (const file of files) {
+    const open = pending.filter((p) => !p.settled && file.mtimeMs >= p.floor);
+    for (const p of open) {
+      if (p.best && file.mtimeMs < p.best.mtimeMs) p.settled = true;
+    }
+    const live = open.filter((p) => !p.settled);
+    if (live.length === 0) {
+      if (pending.every((p) => p.settled || file.mtimeMs < p.floor)) break;
+      continue;
+    }
+    if (aborted()) return allNull();
+    if (prefixReads >= budget.maxPrefixReads) {
+      exhaustedAt = file.mtimeMs;
+      break;
+    }
+    prefixReads++;
+    const prefix = await readHead(file.path, PREFIX_BYTES);
+    const firstLine = prefix.split('\n', 1)[0];
+    const showsOriginator = firstLine.includes('"type":"session_meta"') && firstLine.includes('"originator":"');
+    if (showsOriginator && !live.some((p) => firstLine.includes(p.needle))) continue;
+
+    const identity = await identityOf(file);
+    if (!identity) {
+      exhaustedAt = file.mtimeMs;
+      break;
+    }
+    if (isCodexSpawnedThread(identity) || !identity.threadId) continue;
+    const owner = live.find((p) => p.originator === identity.originator);
+    if (!owner) continue;
+    if (!owner.best) {
+      owner.best = { path: file.path, size: file.size, mtimeMs: file.mtimeMs, threadId: identity.threadId };
+    } else if (identity.threadId !== owner.best.threadId) {
+      owner.tie = true; // same mtime as `best`, or it would have settled above
+    }
+  }
+
+  for (const p of pending) {
+    if (exhaustedAt !== undefined && !p.settled && exhaustedAt >= p.floor) continue;
+    if (p.tie) continue;
+
+    const candidates: Array<{ path: string; size: number; mtimeMs: number; threadId: string }> = [];
+    if (p.best) candidates.push(p.best);
+    const resumeId = p.req.resumeId;
+    if (resumeId && CODEX_THREAD_ID.test(resumeId)) {
+      const named = files.filter((f) => basename(f.path).endsWith(`-${resumeId}.jsonl`));
+      if (named.length > 1) continue; // two files claim one thread id
+      if (named.length === 1 && named[0].path !== p.best?.path) {
+        candidates.push({ ...named[0], threadId: resumeId });
+      }
+    }
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const chosen = candidates[0];
+    if (candidates.length > 1 && candidates[1].mtimeMs === chosen.mtimeMs) continue;
+
+    // A pane that switched threads with `/resume` inside the TUI submitted after the
+    // last write to the thread it left: that thread is not the one it was on.
+    const submitAt = p.req.lastSubmitAt ?? 0;
+    if (submitAt > chosen.mtimeMs + SUBMIT_WRITE_TOLERANCE_MS) continue;
+
+    if (aborted()) return allNull();
+    // Verified from the rollout itself, whichever way it was found.
+    const identity = await identityOf(chosen);
+    if (!identity || identity.threadId !== chosen.threadId || isCodexSpawnedThread(identity)) continue;
+    if (!CODEX_THREAD_ID.test(chosen.threadId)) continue;
+    if (!identity.cwd || !(await sameDirectory(identity.cwd, p.req.workingDir))) continue;
+    out.set(p.req.sessionId, chosen.threadId);
+  }
+
+  return aborted() ? allNull() : out;
+}
+
 /** Test seam: drop the per-path identity cache. */
 export function __clearCodexIdentityCache(): void {
   identityCache.clear();
+  internalRollouts.clear();
 }

@@ -34,7 +34,9 @@
  * Bounded and fail-soft. Any failure (unreachable host, auth, missing session, odd
  * output) returns null and the caller keeps the local capture, so a remote load is
  * never worse than before. A transport failure also starts a short per-host back-off,
- * so a host that is asleep costs one timeout, not one per tab switch. The child runs
+ * so a host that is asleep costs one timeout, not one per tab switch, and once it
+ * runs out the next read waits for the host at most 1.5 s (a probe, settled in the
+ * background) rather than the full round-trip bound. The child runs
  * under the shared remote-ssh limiter (`remote-ssh-limiter.ts`) like every other
  * short-lived remote ssh, but gives up on a slot it waited too long for (`maxWaitMs`,
  * enforced in the queue), and the connection options come from
@@ -47,6 +49,7 @@
 import { exec } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { promisify } from 'node:util';
+import { getErrorMessage } from './types/api.js';
 import type { SessionRemote } from './types/session.js';
 import {
   buildSshConnectionArgs,
@@ -100,10 +103,26 @@ export function remoteTailBytes(maxBytes: number): number {
 const UNBOUNDED_READ_MAX_BYTES = 64 * 1024 * 1024;
 
 /**
- * Host id → time the back-off ends. Keyed by HOST, so a sleeping host with five
- * sessions costs one timeout, and the map is bounded by the configured hosts.
+ * Once a host's back-off has run out, the next read is a PROBE: it is started as
+ * usual, but the request waits at most this long for it before using the local
+ * capture, and the probe settles the host's state in the background. A host
+ * whose NEW ssh sessions hang (seen with a wedged systemd/dbus on the remote:
+ * each new session took minutes while established ones worked) would otherwise
+ * cost the full round-trip bound again on every read after each back-off.
  */
-const backoffUntil = new Map<string, number>();
+const REMOTE_HISTORY_PROBE_WAIT_MS = 1_500;
+
+/**
+ * Per-host back-off. Keyed by HOST, so a sleeping host with five sessions costs
+ * one timeout, and the map is bounded by the configured hosts. An entry exists
+ * only for a host whose last read failed on the transport; `probe` is the read
+ * in flight for it once `until` has passed (at most one per host).
+ */
+interface HostBackoff {
+  until: number;
+  probe: Promise<unknown> | null;
+}
+const backoff = new Map<string, HostBackoff>();
 
 /**
  * A fresh marker line for one read. Random, so no row the pane really holds can be
@@ -224,37 +243,34 @@ const execRunner: RemoteScrollbackRunner = async (command, opts) =>
   (await execAsync(command, { encoding: 'utf-8', ...opts })).stdout;
 
 /**
- * Read a remote session's scrollback from the remote tmux, or null to keep the
- * local capture. Never throws.
- *
- * Only a TRANSPORT failure backs the host off (ssh's own exit 255, a timeout, a
- * spawn error, output that is not the script's): those say the host is
- * unreachable for every session on it. A remote command failing (a session
- * that is gone: tmux answers nothing between the NULs, and the closing `printf`
- * hides its exit status) is about this session only, so it returns
- * null and the next session on that host still tries. Same split as
- * `classifyRemoteAliveExit()`.
- *
- * `run` is a test seam: without it nothing runs under vitest, as in
- * remote-files.ts / remote-hosts.ts.
+ * The outcome of one round trip. `host` says what it showed about the HOST:
+ * `down` (a transport failure), `up` (the script ran there, whatever tmux said),
+ * or `unknown` (it never ran: no slot in the shared ssh pool).
  */
-export async function fetchRemoteScrollback(
+interface ReadOutcome {
+  value: RemoteScrollback | null;
+  host: 'up' | 'down' | 'unknown';
+}
+
+async function readRemoteScrollback(
   remote: SessionRemote,
   sessionId: string,
   historyLines: number,
   maxBytes: number,
-  run?: RemoteScrollbackRunner
-): Promise<RemoteScrollback | null> {
-  if (!run && process.env.VITEST) return null;
-  const runner = run ?? execRunner;
-  const until = backoffUntil.get(remote.hostId);
-  if (until !== undefined) {
-    if (Date.now() < until) return null;
-    backoffUntil.delete(remote.hostId);
-  }
+  runner: RemoteScrollbackRunner
+): Promise<ReadOutcome> {
   const marker = newScrollbackMarker();
   const tailBytes = remoteTailBytes(maxBytes);
-  const command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+  let command: string;
+  try {
+    command = buildRemoteScrollbackCommand(remote, sessionId, historyLines, tailBytes, marker);
+  } catch (err) {
+    // A command that cannot be built says nothing about the host, and must not
+    // reject: a probe's promise that rejects would never clear `state.probe` and
+    // would end remote history for that host until a restart.
+    console.warn(`[remote-history] ${remote.label}: could not build the read: ${getErrorMessage(err)}`);
+    return { value: null, host: 'unknown' };
+  }
   try {
     const stdout = await runWithRemoteSshLimit(
       () =>
@@ -276,7 +292,6 @@ export async function fetchRemoteScrollback(
       // expected.
       const parts = stdout.split('\0');
       const ranOnHost = parts.length >= 3;
-      if (!ranOnHost) backoffUntil.set(remote.hostId, Date.now() + REMOTE_HISTORY_BACKOFF_MS);
       // tmux printed something, but not the marker, size and screen in order.
       const unreadable = ranOnHost && parts[1] !== '';
       const what = !ranOnHost
@@ -285,23 +300,95 @@ export async function fetchRemoteScrollback(
           ? 'unreadable remote tmux output'
           : 'no such remote tmux session';
       console.warn(`[remote-history] ${remote.label}: ${what}; using the local capture`);
-      return null;
+      return { value: null, host: ranOnHost ? 'up' : 'down' };
     }
-    return parsed;
+    return { value: parsed, host: 'up' };
   } catch (err) {
     // A busy pool says nothing about the host.
-    if (err instanceof RemoteSshSlotTimeoutError) return null;
+    if (err instanceof RemoteSshSlotTimeoutError) return { value: null, host: 'unknown' };
     const e = err as { killed?: boolean; code?: unknown };
     const code = typeof e.code === 'number' ? e.code : null;
     const transport = classifyRemoteAliveExit(code, e.killed === true) === undefined;
-    if (transport) backoffUntil.set(remote.hostId, Date.now() + REMOTE_HISTORY_BACKOFF_MS);
     const reason = e.killed ? 'timed out' : code !== null ? `exit ${code}` : 'failed';
     console.warn(`[remote-history] ${remote.label}: remote scrollback read ${reason}; using the local capture`);
-    return null;
+    return { value: null, host: transport ? 'down' : 'up' };
+  }
+}
+
+/** Resolves after `ms`, or never if the caller clears it first; unref'd so it never holds the process open. */
+function delay(ms: number): { promise: Promise<null>; clear: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const promise = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+  });
+  return { promise, clear: () => clearTimeout(timer) };
+}
+
+/**
+ * Read a remote session's scrollback from the remote tmux, or null to keep the
+ * local capture. Never throws.
+ *
+ * Only a TRANSPORT failure backs the host off (ssh's own exit 255, a timeout, a
+ * spawn error, output that is not the script's): those say the host is
+ * unreachable for every session on it. A remote command failing (a session
+ * that is gone: tmux answers nothing between the NULs, and the closing `printf`
+ * hides its exit status) is about this session only, so it returns
+ * null and the next session on that host still tries. Same split as
+ * `classifyRemoteAliveExit()`.
+ *
+ * Once the back-off runs out, the next read probes the host (see
+ * `REMOTE_HISTORY_PROBE_WAIT_MS`): the request waits for it at most 1.5 s, other
+ * reads for that host keep the local capture while it is in flight, and its
+ * result decides the host: back to normal if the script ran there, another
+ * back-off if the transport failed again, and a busy ssh pool leaves it to the
+ * next read. A healthy host never takes this path.
+ *
+ * `run` is a test seam: without it nothing runs under vitest, as in
+ * remote-files.ts / remote-hosts.ts.
+ */
+export async function fetchRemoteScrollback(
+  remote: SessionRemote,
+  sessionId: string,
+  historyLines: number,
+  maxBytes: number,
+  run?: RemoteScrollbackRunner
+): Promise<RemoteScrollback | null> {
+  if (!run && process.env.VITEST) return null;
+  const runner = run ?? execRunner;
+  const hostId = remote.hostId;
+  const state = backoff.get(hostId);
+  const read = () => readRemoteScrollback(remote, sessionId, historyLines, maxBytes, runner);
+
+  if (!state) {
+    const outcome = await read();
+    if (outcome.host === 'down' && !backoff.has(hostId)) {
+      backoff.set(hostId, { until: Date.now() + REMOTE_HISTORY_BACKOFF_MS, probe: null });
+    }
+    return outcome.value;
+  }
+  if (state.probe || Date.now() < state.until) return null;
+
+  const probe = read().then((outcome) => {
+    // Only the entry this probe belongs to (a reset may have replaced it).
+    if (backoff.get(hostId) === state) {
+      if (outcome.host === 'up') backoff.delete(hostId);
+      else if (outcome.host === 'down') state.until = Date.now() + REMOTE_HISTORY_BACKOFF_MS;
+      // `unknown`: the pool was busy, so the next read probes again.
+    }
+    state.probe = null;
+    return outcome.value;
+  });
+  state.probe = probe;
+  const wait = delay(REMOTE_HISTORY_PROBE_WAIT_MS);
+  try {
+    return await Promise.race([probe, wait.promise]);
+  } finally {
+    wait.clear();
   }
 }
 
 /** Test hook: forget every host back-off. */
 export function resetRemoteScrollbackBackoff(): void {
-  backoffUntil.clear();
+  backoff.clear();
 }

@@ -64,6 +64,20 @@ moved outside Codeman. Re-link the case, or create it again.
 That is the default behaviour, not a failure. Codeman binds `127.0.0.1`. See
 [Remote Access](Remote-Access).
 
+### Word or PowerPoint files never show a preview
+
+Previews of `.docx` and `.pptx` files are converted to PDF by LibreOffice, and LibreOffice
+exits as if it succeeded even when it cannot convert anything. Run `codeman doctor`, or the
+check in Settings > System > Diagnostics: both convert a small text document to PDF with
+Writer, using the same LibreOffice binary previews use (`libreoffice`, then `soffice`, the
+first one on the `PATH`). If no PDF comes out, the LibreOffice row is an error carrying
+LibreOffice's own message (in the terminal it reads `not usable`, with the message on a
+`problem:` line). A version number alone does not mean conversions work. `codeman doctor`
+typed in a login shell searches that shell's `PATH`, which can differ from the one a systemd
+or launchd service runs with, so the Diagnostics button is the authoritative check for the
+binary previews actually use. Reinstall LibreOffice, or make sure the first `libreoffice` or
+`soffice` on the server's `PATH` is a working one.
+
 ## Reaching the interface
 
 ### The dashboard will not load from another device
@@ -139,8 +153,21 @@ refuses `--dangerously-skip-permissions` under root and exits, which on older ve
 every Claude tab with a dead pane (`--dangerously-skip-permissions cannot be used with
 root/sudo privileges for security reasons`). Codeman now leaves the flag out there and writes
 one line to the server log for each such launch; the other startup modes are passed through
-unchanged. Run Codeman as a normal user to get the default back. A session in a Docker case
-or on a remote host runs under the account on that side, so this does not apply to it.
+unchanged. Run Codeman as a normal user to get the default back.
+
+If the machine is a disposable sandbox you are content to give the agent root on, you can
+instead put `IS_SANDBOX=1` in the server's own environment, and Claude Code then accepts the
+flag under root, so Codeman keeps your Startup Mode for new and restarted sessions. With
+systemd, add it in a drop-in rather than editing the unit: run `systemctl --user edit
+codeman-web` (or `systemctl edit codeman-web` for a system unit), add `[Service]` and
+`Environment=IS_SANDBOX=1`, then restart the service. The server log says once at start that
+it is honouring the variable. Codeman reads it only from the server's environment (a
+per-session environment override cannot set it) and only the exact value `1` counts. Think
+twice in an LXC container: root in a privileged container is root on the host, and the
+variable trades every permission prompt for your word that the box is expendable.
+
+A session in a Docker case or on a remote host runs under the account on that side, so none of
+this applies to it.
 
 ### My settings were reset, or a CLI I enabled is gone
 

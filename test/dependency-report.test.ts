@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { renderTable, renderJson, computeExitCode } from '../src/utils/dependency-report.js';
-import type { ToolResult } from '../src/utils/dependency-checker.js';
+import { renderTable, renderJson, computeExitCode, applyOfficeConverterProbe } from '../src/utils/dependency-report.js';
+import { VERSION_UNPARSED_REASON, type ToolResult } from '../src/utils/dependency-checker.js';
 
 const results: ToolResult[] = [
   {
@@ -112,5 +112,74 @@ describe('renderJson', () => {
     expect(json.summary.exitCode).toBe(1);
     expect(json.summary.ok).toBe(1);
     expect(json.tools).toHaveLength(4);
+  });
+});
+
+describe('applyOfficeConverterProbe', () => {
+  const greenOffice: ToolResult = {
+    id: 'libreoffice',
+    label: 'LibreOffice',
+    category: 'office',
+    required: false,
+    usedBy: ['document preview', 'thumbnails'],
+    status: 'ok',
+    version: '24.2.7',
+    path: '/usr/bin/libreoffice',
+  };
+  const withGreen = results.map((r) => (r.id === 'libreoffice' ? greenOffice : r));
+  const broken = {
+    usable: false as const,
+    bin: '/usr/bin/libreoffice',
+    reason:
+      'LibreOffice at /usr/bin/libreoffice could not convert a test text document (Error: source file could not be loaded)',
+  };
+
+  it('turns a green LibreOffice row into an error when the test conversion produced no PDF', () => {
+    const out = applyOfficeConverterProbe(withGreen, broken);
+    const row = out.find((r) => r.id === 'libreoffice');
+    expect(row).toMatchObject({ status: 'error', reason: broken.reason, path: '/usr/bin/libreoffice' });
+    expect(out.filter((r) => r.id !== 'libreoffice')).toEqual(withGreen.filter((r) => r.id !== 'libreoffice'));
+    // LibreOffice is optional, so the exit code does not change.
+    expect(computeExitCode(out)).toBe(computeExitCode(withGreen));
+    const table = renderTable(out, 'linux');
+    expect(table).toContain('24.2.7 (not usable)');
+    expect(table).toContain(`problem: ${broken.reason}`);
+  });
+
+  it('reads `not usable`, not `version error`, when the conversion failed on a row with no parsed version', () => {
+    const noVersion = withGreen.map((r) => (r.id === 'libreoffice' ? { ...greenOffice, version: undefined } : r));
+    const table = renderTable(applyOfficeConverterProbe(noVersion, broken), 'linux');
+    const row = table.split('\n').find((line) => line.includes('LibreOffice'));
+    expect(row).toContain('not usable');
+    expect(row).not.toContain('version error');
+    expect(table).toContain(`problem: ${broken.reason}`);
+  });
+
+  it("still reads `version error` for the checker's own unparsed-version row", () => {
+    const unparsed: ToolResult = {
+      id: 'tmux',
+      label: 'tmux',
+      category: 'core',
+      required: true,
+      usedBy: [],
+      status: 'error',
+      path: '/usr/bin/tmux',
+      reason: VERSION_UNPARSED_REASON,
+    };
+    const row = renderTable([unparsed], 'linux')
+      .split('\n')
+      .find((line) => line.includes('tmux'));
+    expect(row).toContain('version error');
+    expect(row).not.toContain('not usable');
+  });
+
+  it('leaves the row alone when the converter works or was not probed', () => {
+    expect(applyOfficeConverterProbe(withGreen, { usable: true, bin: '/usr/bin/libreoffice' })).toBe(withGreen);
+    expect(applyOfficeConverterProbe(withGreen, null)).toBe(withGreen);
+  });
+
+  it('never turns a missing LibreOffice into an error row', () => {
+    const out = applyOfficeConverterProbe(results, { usable: false, bin: null, reason: 'none' });
+    expect(out.find((r) => r.id === 'libreoffice')?.status).toBe('missing');
   });
 });
