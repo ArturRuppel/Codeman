@@ -78,6 +78,12 @@ const CHAT_VIEW_IDLE_GRACE_MS = 2000;
 const CHAT_VIEW_SLASH_PENDING_MS = 4000;
 
 const CHAT_HISTORY_STEP = 60;
+const CHAT_CLI_AGENTS = Object.freeze({
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  antigravity: 'Antigravity (agy)',
+});
 
 Object.assign(CodemanApp.prototype, {
   // ─── Eligibility and choice ──────────────────────────────────
@@ -275,13 +281,53 @@ Object.assign(CodemanApp.prototype, {
     });
     const historyBtn = document.createElement('button');
     historyBtn.type = 'button';
-    historyBtn.className = 'chat-view-btn';
+    historyBtn.className = 'chat-view-btn chat-view-saved-toggle';
     historyBtn.textContent = this._chatViewT('Saved chats');
     historyBtn.hidden = true;
     historyBtn.addEventListener('click', () => this._chatViewBrowseSaved());
     const historyTools = document.createElement('div');
     historyTools.className = 'chat-view-history-tools';
-    historyTools.append(historyBtn, toolsBtn);
+    const backendBtn = document.createElement('button');
+    backendBtn.type = 'button';
+    backendBtn.className = 'chat-view-btn';
+    backendBtn.hidden = true;
+    backendBtn.setAttribute('aria-expanded', 'false');
+    backendBtn.setAttribute('aria-controls', 'codeman-chat-backends');
+    backendBtn.addEventListener('click', () => this._chatViewToggleBackends());
+    historyTools.append(backendBtn, historyBtn, toolsBtn);
+    const backendPanel = document.createElement('div');
+    backendPanel.id = 'codeman-chat-backends';
+    backendPanel.className = 'chat-view-history-picker chat-view-backend-picker';
+    backendPanel.hidden = true;
+    const backendLabel = document.createElement('label');
+    backendLabel.textContent = this._chatViewT('Agent');
+    const backendMode = document.createElement('select');
+    backendMode.className = 'chat-view-history-select';
+    backendLabel.append(backendMode);
+    for (const [mode, label] of Object.entries(CHAT_CLI_AGENTS)) {
+      const option = document.createElement('option');
+      option.value = mode;
+      option.textContent = label;
+      backendMode.append(option);
+    }
+    const backendExisting = document.createElement('select');
+    backendExisting.className = 'chat-view-history-select';
+    backendExisting.setAttribute('aria-label', this._chatViewT('Running chats in this workspace'));
+    const backendOpen = document.createElement('button');
+    backendOpen.type = 'button';
+    backendOpen.className = 'chat-view-btn';
+    backendOpen.textContent = this._chatViewT('Open chat');
+    const backendStart = document.createElement('button');
+    backendStart.type = 'button';
+    backendStart.className = 'chat-view-btn chat-view-btn-primary';
+    backendStart.textContent = this._chatViewT('Start new chat');
+    backendStart.addEventListener('click', () => this._chatViewStartBackend());
+    const backendStatus = document.createElement('p');
+    backendStatus.setAttribute('role', 'status');
+    backendStatus.textContent = this._chatViewT('Each agent keeps its own conversation. Switching chats does not stop either agent.');
+    backendMode.addEventListener('change', () => this._chatViewFillBackends());
+    backendOpen.addEventListener('click', () => this._chatViewOpenBackend(backendExisting.value));
+    backendPanel.append(backendLabel, backendExisting, backendOpen, backendStart, backendStatus);
     const historyPanel = document.createElement('div');
     historyPanel.className = 'chat-view-history-picker';
     historyPanel.hidden = true;
@@ -392,7 +438,7 @@ Object.assign(CodemanApp.prototype, {
     previewNotice.className = 'chat-view-preview-notice';
     previewNotice.textContent = this._chatViewT('Preview of the visible pane. Use Terminal to send messages or see more.');
     previewNotice.hidden = true;
-    root.append(scroller, historyTools, latest, historyPanel, dialog, previewNotice, composer);
+    root.append(scroller, historyTools, latest, backendPanel, historyPanel, dialog, previewNotice, composer);
     wrap.append(root, toggle);
 
     input.addEventListener('keydown', (ev) => {
@@ -517,6 +563,13 @@ Object.assign(CodemanApp.prototype, {
       toolsBtn,
       showTools: true,
       historyBtn,
+      backendBtn,
+      backendPanel,
+      backendMode,
+      backendExisting,
+      backendOpen,
+      backendStart,
+      backendLaunching: false,
       historyPanel,
       historyStatus,
       historySelect,
@@ -789,6 +842,8 @@ Object.assign(CodemanApp.prototype, {
       view.savedId = null;
       view.historyBusy = false;
       view.historyPanel.hidden = true;
+      view.backendPanel.hidden = true;
+      view.backendBtn.setAttribute('aria-expanded', 'false');
       view.historyOpen.disabled = false;
       view.historyBtn.hidden = true;
       view.historyBtn.textContent = this._chatViewT('Saved chats');
@@ -815,6 +870,9 @@ Object.assign(CodemanApp.prototype, {
     // send, a finished upload) was measured hidden, where scrollHeight is 0.
     if (previousId !== id || !wasShowing) this._chatViewAutosize();
     const agent = this._getResponseViewerAgentLabel?.() || 'Claude';
+    const currentBackend = CHAT_CLI_AGENTS[this.sessions?.get(id)?.mode];
+    view.backendBtn.hidden = !currentBackend;
+    view.backendBtn.textContent = this._chatViewT('Agent: {agent}', { agent: currentBackend || agent });
     view.input.placeholder = this._chatViewTouchPrimary()
       ? this._chatViewT('Message {agent}', { agent })
       : this._chatViewT('Message {agent} (Enter to send, Shift+Enter for a new line)', { agent });
@@ -1087,6 +1145,113 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
+  _chatViewSameBackendWorkspace(source, target) {
+    if (!source?.workingDir || target.workingDir !== source.workingDir) return false;
+    if (source.remote || target.remote) {
+      return Boolean(source.remote?.hostId) && source.remote.hostId === target.remote?.hostId;
+    }
+    if (source.docker || target.docker) {
+      return Boolean(source.docker?.containerName) && source.docker.containerName === target.docker?.containerName;
+    }
+    return true;
+  },
+
+  _chatViewRunningBackends(source, mode) {
+    return [...this.sessions.values()].filter((session) =>
+      session.id !== source.id && session.mode === mode && session.pid > 0 &&
+      !session.paneExit && !session.adopt && this.chatViewEligible(session.id) &&
+      this._chatViewSameBackendWorkspace(source, session)
+    );
+  },
+
+  _chatViewToggleBackends() {
+    const view = this._chatView;
+    const source = this.sessions?.get(view?.sessionId);
+    if (!source || !Object.hasOwn(CHAT_CLI_AGENTS, source.mode)) return;
+    if (view.backendPanel.hidden) {
+      view.historyPanel.hidden = true;
+      view.backendMode.value = source.mode;
+      this._chatViewFillBackends();
+    }
+    view.backendPanel.hidden = !view.backendPanel.hidden;
+    view.backendBtn.setAttribute('aria-expanded', String(!view.backendPanel.hidden));
+  },
+
+  _chatViewFillBackends() {
+    const view = this._chatView;
+    const source = this.sessions?.get(view?.sessionId);
+    if (!source) return;
+    const mode = view.backendMode.value;
+    const chats = this._chatViewRunningBackends(source, mode);
+    view.backendExisting.replaceChildren();
+    for (const session of chats) {
+      const option = document.createElement('option');
+      option.value = session.id;
+      option.textContent = (session.name || CHAT_CLI_AGENTS[mode]) + ' · ' + session.id.slice(0, 8);
+      view.backendExisting.append(option);
+    }
+    view.backendExisting.hidden = chats.length === 0;
+    view.backendOpen.hidden = chats.length === 0;
+    // The local launch route takes an exact path. Never hand it a remote
+    // path or a container path and hope it resolves on the right machine.
+    view.backendStart.hidden = Boolean(source.remote || source.docker || source.adopt || !source.workingDir);
+    view.backendStart.disabled = view.backendLaunching;
+  },
+
+  async _chatViewOpenBackend(id) {
+    const view = this._chatView;
+    const source = this.sessions?.get(view?.sessionId);
+    if (!source || this.activeSessionId !== source.id ||
+        !this._chatViewRunningBackends(source, view.backendMode.value).some((candidate) => candidate.id === id)) return;
+    this.setChatViewMode(id, 'chat');
+    await this.selectSession(id);
+  },
+
+  async _chatViewStartBackend() {
+    const view = this._chatView;
+    const source = this.sessions?.get(view?.sessionId);
+    const mode = view?.backendMode.value;
+    if (!source?.workingDir || this.activeSessionId !== source.id || source.remote || source.docker || source.adopt ||
+      view.backendLaunching || !Object.hasOwn(CHAT_CLI_AGENTS, mode)) return;
+    view.backendLaunching = true;
+    view.backendStart.disabled = true;
+    let createdId = null;
+    try {
+      // The exact same authenticated create/start paths as the regular local
+      // CLI tabs. No prompt, model endpoint, or credential overrides are
+      // sent by this selector. Never reuse the source pane.
+      const dir = source.workingDir;
+      const name = (CHAT_CLI_AGENTS[mode] + ' · ' + (dir.split('/').filter(Boolean).at(-1) || dir)).slice(0, 100);
+      const created = await this._apiJson('/api/sessions', { method: 'POST', body: { workingDir: dir, mode, name } });
+      if (!created?.session?.id || created.session.id === source.id) throw new Error('create not confirmed');
+      createdId = created.session.id;
+      const base = '/api/sessions/' + encodeURIComponent(createdId);
+      const started = await this._apiJson(base + '/interactive', { method: 'POST' });
+      if (!started) {
+        await this._ensureCreatedSessionVisible(createdId, created.session, created.tabLayout);
+        throw new Error('start not confirmed');
+      }
+      const ready = await this._apiJson(base);
+      await this._ensureCreatedSessionVisible(createdId, ready?.id === createdId ? ready : created.session, created.tabLayout);
+      // Do not steal focus back if the user moved on while starting the CLI.
+      // Also don't trigger selectSession's lazy start for an unverified tab.
+      if (this.sessions?.get(createdId)?.pid > 0 && !this.sessions.get(createdId).paneExit) {
+        this.setChatViewMode(createdId, 'chat');
+        if (this.activeSessionId === source.id && this._chatViewShowing()) await this.selectSession(createdId);
+      } else {
+        this.showToast?.(this._chatViewT('The new chat is in the sidebar. Check its terminal before retrying.'), 'warning');
+      }
+    } catch {
+      this.showToast?.(this._chatViewT(createdId
+        ? 'The new chat is in the sidebar. Check its terminal before retrying.'
+        : 'Could not confirm a new chat. Check the sidebar before retrying.'), 'warning');
+    } finally {
+      view.backendLaunching = false;
+      view.backendStart.disabled = false;
+      if (!view.backendPanel.hidden) this._chatViewFillBackends();
+    }
+  },
+
   async _chatViewBrowseSaved() {
     const view = this._chatView;
     const id = view?.sessionId;
@@ -1104,6 +1269,8 @@ Object.assign(CodemanApp.prototype, {
       return;
     }
     view.historyPanel.hidden = false;
+    view.backendPanel.hidden = true;
+    view.backendBtn.setAttribute('aria-expanded', 'false');
     view.historySelect.hidden = true;
     view.historyOpen.hidden = true;
     view.historyStatus.textContent = this._chatViewT('Loading saved chats…');

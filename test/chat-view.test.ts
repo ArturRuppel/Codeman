@@ -431,12 +431,12 @@ describe('chat view module', () => {
     app.setChatViewMode('s4', 'chat');
     try {
       await settle();
-      const button = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-history-tools button')!;
+      const button = app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-saved-toggle')!;
       expect(button.hidden).toBe(false);
       button.click();
       await settle();
-      expect(app._chatView.root.querySelector('select')?.textContent).toContain('Saved fixture');
-      app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-history-picker button')!.click();
+      expect(app._chatView.root.querySelector('.chat-view-history-picker:not(.chat-view-backend-picker) select')?.textContent).toContain('Saved fixture');
+      app._chatView.root.querySelector<HTMLButtonElement>('.chat-view-history-picker:not(.chat-view-backend-picker) button')!.click();
       await settle();
       expect(app._chatView.thread.textContent).toContain('saved prompt');
       expect(app._chatView.thread.querySelector('details')).not.toBeNull();
@@ -454,6 +454,75 @@ describe('chat view module', () => {
       dom.window.close();
     }
   });
+
+  it('switches to an existing agent in the same workspace without starting or stopping anything', async () => {
+    const { dom, win, app } = loadModule();
+    win.__codemanChatViewModes = ['claude', 'codex'];
+    app.sessions.get('s1')!.workingDir = '/work/project';
+    Object.assign(app.sessions.get('s4')!, { workingDir: '/work/project', pid: 123, name: 'Codex work' });
+    app.sessions.set('foreign', { id: 'foreign', mode: 'codex', workingDir: '/different', pid: 999 });
+    app.sessions.set('ended', { id: 'ended', mode: 'codex', workingDir: '/work/project', pid: null });
+    const selectSession = vi.fn(async () => {});
+    Object.assign(app, { selectSession });
+    app.setChatViewMode('s1', 'chat');
+    try {
+      await settle();
+      app._chatView.input.value = 'draft for Claude only';
+      const root = app._chatView.root;
+      root.querySelector<HTMLButtonElement>('[aria-controls=codeman-chat-backends]')!.click();
+      const picker = root.querySelector('#codeman-chat-backends')!;
+      const backend = picker.querySelector<HTMLSelectElement>('label select')!;
+      backend.value = 'codex';
+      backend.dispatchEvent(new dom.window.Event('change'));
+      const existing = picker.querySelector<HTMLSelectElement>(':scope > select')!;
+      expect([...existing.options].map((o) => o.value)).toEqual(['s4']);
+      picker.querySelector<HTMLButtonElement>('button')!.click();
+      await settle();
+      expect(selectSession).toHaveBeenCalledWith('s4');
+      expect(app.chatViewModeFor('s4')).toBe('chat');
+      expect(app._api).not.toHaveBeenCalled();
+      expect(app._sendInputAsync).not.toHaveBeenCalled();
+      expect(app._chatView.input.value).toBe('draft for Claude only');
+    } finally { dom.window.close(); }
+  });
+
+  it.each(['claude', 'codex', 'opencode', 'antigravity'])(
+    'starts %s through the normal terminal session API without sending conversation text',
+    async (mode) => {
+      const { dom, win, app } = loadModule();
+      win.__codemanChatViewModes = ['claude', 'codex'];
+      win.__codemanChatPreviewModes = ['opencode', 'antigravity'];
+      app.sessions.get('s1')!.workingDir = '/work/project';
+      const ready = { id: 'fresh', mode, pid: 321, workingDir: '/work/project' };
+      const ensure = vi.fn(async () => { app.sessions.set('fresh', ready); });
+      const select = vi.fn(async () => {});
+      Object.assign(app, { _ensureCreatedSessionVisible: ensure, selectSession: select });
+      app._apiJson
+        .mockResolvedValueOnce({ messages: [] })
+        .mockResolvedValueOnce({ session: { ...ready, pid: null } })
+        .mockResolvedValueOnce({})
+        .mockResolvedValueOnce(ready);
+      app.setChatViewMode('s1', 'chat');
+      try {
+        await settle();
+        const root = app._chatView.root;
+        root.querySelector<HTMLButtonElement>('[aria-controls=codeman-chat-backends]')!.click();
+        const picker = root.querySelector('#codeman-chat-backends')!;
+        picker.querySelector<HTMLSelectElement>('label select')!.value = mode;
+        picker.querySelector<HTMLButtonElement>('button:last-of-type')!.click();
+        await settle();
+        expect(app._apiJson).toHaveBeenCalledWith('/api/sessions', {
+          method: 'POST', body: { workingDir: '/work/project', mode, name: expect.any(String) },
+        });
+        expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/fresh/interactive', { method: 'POST' });
+        expect(app._apiJson).toHaveBeenCalledWith('/api/sessions/fresh');
+        expect(app._apiJson.mock.calls.every((args) => !String(args[0]).includes('native-chat'))).toBe(true);
+        expect(app._api).not.toHaveBeenCalled();
+        expect(app._sendInputAsync).not.toHaveBeenCalled();
+        expect(select).toHaveBeenCalledWith('fresh');
+      } finally { dom.window.close(); }
+    },
+  );
 
   it('is not offered on a phone, even one turned to landscape', () => {
     const { win, app } = loadModule();

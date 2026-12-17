@@ -24767,3 +24767,15 @@ body.chat-view-showing.touch-device #cjkInput.cjk-input-visible {
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+
+.chat-view-backend-picker label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-view-backend-picker > p {
+  flex: 1 1 100%;
+  color: var(--text-muted);
+  font-size: 13px;
+}

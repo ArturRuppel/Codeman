@@ -251,6 +251,17 @@
     'Show tool calls': '显示工具调用',
     'Hide tool calls': '隐藏工具调用',
     'Saved chats': '已保存的聊天',
+    'Agent: {agent}': '代理：{agent}',
+    Agent: '代理',
+    'Running chats in this workspace': '此工作区运行中的聊天',
+    'Open chat': '打开聊天',
+    'Start new chat': '开始新聊天',
+    'Each agent keeps its own conversation. Switching chats does not stop either agent.':
+      '每个代理保留各自的对话。切换聊天不会停止任何代理。',
+    'The new chat is in the sidebar. Check its terminal before retrying.':
+      '新聊天在侧栏中。重试前请查看它的终端。',
+    'Could not confirm a new chat. Check the sidebar before retrying.':
+      '未能确认新聊天。重试前请检查侧栏。',
     'Saved chats for this workspace': '此工作区的已保存聊天',
     'Open saved chat': '打开已保存的聊天',
     'Loading saved chats…': '正在加载已保存的聊天…',
