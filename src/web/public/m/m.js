@@ -1,0 +1,1369 @@
+/**
+ * Codeman mobile chat client (/m/): conversation list, chat, composer and approval cards over
+ * Codeman's own API. The agents keep running in their tmux panes; this page reads their
+ * transcripts and types into them the same way the desktop chat view does.
+ *
+ * - Sessions: GET /api/sessions; live via SSE /api/events (terminal output filtered out).
+ * - Conversation: GET /api/sessions/:id/last-response?context=chat-history (chat-preview for
+ *   modes that only mirror the pane); a tool call's details with &toolId=.
+ * - Send: POST /api/sessions/:id/input { useMux: true, clientId, seq, paneChat? }.
+ * - Stop: Esc into the pane. Approvals: GET /api/approvals, POST /api/approvals/:id/answer.
+ *
+ * Model and user text is rendered through marked + the shared DOMPurify sanitizer
+ * (sanitize-html.js); everything else is set with textContent.
+ */
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  };
+  const SVG_CHEVRON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>';
+  const SVG_MORE =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg>';
+  const SVG_FOLDER =
+    '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+
+  const state = {
+    config: { chatModes: [], previewModes: [], agents: [] },
+    sessions: new Map(),
+    approvals: [],
+    current: null, // session id shown in the chat pane
+    chat: null, // { sessionId, messages, tools, keySig }
+    pending: [], // { sessionId, text, at, el }
+    toolCache: new Map(),
+    drafts: new Map(),
+    clientId: `m-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`,
+    seq: 0,
+    sending: false,
+    turnStart: new Map(),
+  };
+
+  // ─── API ────────────────────────────────────────────────────
+
+  async function api(path, opts = {}) {
+    const init = { method: opts.method || 'GET', headers: {} };
+    if (opts.body !== undefined) {
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(opts.body);
+    }
+    const res = await fetch(path, init);
+    let json = null;
+    try {
+      json = await res.json();
+    } catch {
+      /* not JSON */
+    }
+    if (!res.ok || (json && json.success === false)) {
+      const msg = (json && (json.error || json.message)) || `HTTP ${res.status}`;
+      throw new Error(typeof msg === 'string' ? msg : 'Request failed');
+    }
+    return json && Object.prototype.hasOwnProperty.call(json, 'data') ? json.data : json;
+  }
+
+  // ─── Helpers ────────────────────────────────────────────────
+
+  const agentLabel = (mode) => state.config.agents.find((a) => a.id === mode)?.label || mode || 'Agent';
+  const isPreview = (s) => state.config.previewModes.includes(s?.mode);
+  const hasChat = (s) => !!s && (state.config.chatModes.includes(s.mode) || isPreview(s));
+  const baseName = (p) => (p || '').replace(/\/+$/, '').split('/').pop() || p || '';
+  const exited = (s) =>
+    !s || !!s.paneExit || s.status === 'stopped' || s.status === 'error' || (s.pid == null && s.status !== 'busy');
+
+  function relTime(ms) {
+    if (!ms) return '';
+    const d = Date.now() - ms;
+    if (d < 60e3) return 'now';
+    if (d < 3600e3) return `${Math.floor(d / 60e3)}m`;
+    if (d < 86400e3) return `${Math.floor(d / 3600e3)}h`;
+    const date = new Date(ms);
+    if (d < 7 * 86400e3) return date.toLocaleDateString(undefined, { weekday: 'short' });
+    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+  function clock(ts) {
+    const t = typeof ts === 'number' ? ts : Date.parse(ts || '');
+    return Number.isFinite(t) ? new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }) : '';
+  }
+  function elapsed(ms) {
+    const s = Math.max(0, Math.round(ms / 1000));
+    return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+
+  let toastTimer = null;
+  function toast(text) {
+    const t = $('toast');
+    t.textContent = text;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 3500);
+  }
+
+  function renderMarkdown(text) {
+    const div = el('div', 'md');
+    const src = String(text || '');
+    if (window.marked && window.sanitizeMarkdownHtml) {
+      try {
+        div.innerHTML = window.sanitizeMarkdownHtml(window.marked.parse(src, { breaks: false, gfm: true }));
+        for (const a of div.querySelectorAll('a[href]')) {
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        }
+        return div;
+      } catch {
+        /* fall through to plain text */
+      }
+    }
+    div.style.whiteSpace = 'pre-wrap';
+    div.textContent = src;
+    return div;
+  }
+
+  function approvalFor(sessionId) {
+    const items = state.approvals.filter((a) => a.sessionId === sessionId && a.kind !== 'idle');
+    return items.reduce((best, a) => (!best || a.createdAt > best.createdAt ? a : best), null);
+  }
+
+  function debounce(fn, ms) {
+    let t = null;
+    return (...args) => {
+      clearTimeout(t);
+      t = setTimeout(() => fn(...args), ms);
+    };
+  }
+
+  // ─── Session list ───────────────────────────────────────────
+
+  async function loadSessions() {
+    const list = await api('/api/sessions');
+    const arr = Array.isArray(list) ? list : list?.sessions || [];
+    const before = state.current ? state.sessions.get(state.current) : null;
+    state.sessions = new Map(arr.map((s) => [s.id, s]));
+    if (before && !state.sessions.has(before.id)) state.gone = before;
+    renderList();
+    if (state.current) {
+      renderChatHeader();
+      renderApproval();
+      syncComposer();
+    }
+  }
+
+  async function loadApprovals() {
+    try {
+      const data = await api('/api/approvals');
+      state.approvals = Array.isArray(data?.approvals) ? data.approvals : [];
+    } catch {
+      state.approvals = [];
+    }
+    renderList();
+    if (state.current) renderApproval();
+  }
+
+  function sessionRank(s) {
+    if (approvalFor(s.id)) return 0;
+    if (s.isWorking) return 1;
+    return 2;
+  }
+
+  function renderList() {
+    const ul = $('sessions');
+    const arr = [...state.sessions.values()].sort(
+      (a, b) => sessionRank(a) - sessionRank(b) || (b.lastActivityAt || 0) - (a.lastActivityAt || 0)
+    );
+    $('listEmpty').hidden = arr.length > 0;
+    ul.replaceChildren(
+      ...arr.map((s) => {
+        const li = el('li');
+        const btn = el('button', 'session');
+        btn.type = 'button';
+        btn.setAttribute('aria-current', String(s.id === state.current));
+        const av = el('span', `avatar ${s.mode || ''}`, (agentLabel(s.mode)[0] || '?').toUpperCase());
+        const name = el('span', 's-name', s.name || baseName(s.workingDir) || s.id.slice(0, 8));
+        const time = el('span', 's-time', relTime(s.lastActivityAt));
+        const sub = el('span', 's-sub');
+        if (approvalFor(s.id)) sub.append(el('span', 'pill needs', 'Needs you'));
+        else if (s.isWorking) sub.append(el('span', 'pill working dot-anim', 'Working'));
+        else if (exited(s)) sub.append(el('span', 'pill exited', 'Exited'));
+        sub.append(el('span', '', `${agentLabel(s.mode)} · ${baseName(s.workingDir)}`));
+        btn.append(av, name, time, sub);
+        btn.addEventListener('click', () => go(`#/s/${s.id}`));
+        const more = el('button', 'row-more');
+        more.type = 'button';
+        more.setAttribute('aria-label', `Actions for ${name.textContent}`);
+        more.innerHTML = SVG_MORE;
+        more.addEventListener('click', () => openActions(s.id));
+        li.append(btn, more);
+        return li;
+      })
+    );
+    const dead = arr.filter((s) => exited(s) && !s.isWorking);
+    $('cleanup').hidden = dead.length === 0;
+    $('cleanupText').textContent = `${dead.length} exited session${dead.length === 1 ? '' : 's'}`;
+  }
+
+  // ─── Chat ───────────────────────────────────────────────────
+
+  function openChat(id) {
+    const s = state.sessions.get(id);
+    if (state.current && state.current !== id) state.drafts.set(state.current, $('input').value);
+    state.current = id;
+    state.chat = null;
+    state.menu = null;
+    state.screenText = '';
+    state.screenSig = '';
+    $('threadInner').replaceChildren();
+    $('input').value = state.drafts.get(id) || '';
+    autosize();
+    $('app').classList.toggle('chatting', true);
+    document.querySelector('.chat-pane').classList.toggle('has-chat', !!s);
+    renderList();
+    if (!s) return;
+    renderChatHeader();
+    renderApproval();
+    loadScreen();
+    if (hasChat(s)) loadChat(true);
+    else {
+      $('threadInner').replaceChildren(
+        el('p', 'msg note', `${agentLabel(s.mode)} sessions have no chat view. Use the terminal button above.`)
+      );
+    }
+  }
+
+  function closeChat() {
+    if (state.current) state.drafts.set(state.current, $('input').value);
+    state.current = null;
+    state.chat = null;
+    document.querySelector('.chat-pane').classList.remove('has-chat');
+    renderList();
+  }
+
+  function renderChatHeader() {
+    const s = state.sessions.get(state.current);
+    if (!s) {
+      $('statusLine').hidden = true;
+      $('stopBtn').hidden = true;
+      return;
+    }
+    $('chatName').textContent = s.name || baseName(s.workingDir);
+    const bits = [agentLabel(s.mode)];
+    const model = typeof s.displayModel === 'string' ? s.displayModel : s.displayModel?.model;
+    if (model) bits.push(model);
+    bits.push(baseName(s.workingDir));
+    $('chatSub').textContent = bits.join(' · ');
+    $('termLink').href = `/session/${encodeURIComponent(s.id)}`;
+    renderStatus();
+    syncComposer();
+  }
+
+  function renderStatus() {
+    const s = state.sessions.get(state.current);
+    const line = $('statusLine');
+    const working = !!s?.isWorking;
+    $('stopBtn').hidden = !working || isPreview(s);
+    if (!s || (!working && !exited(s))) {
+      line.hidden = true;
+      return;
+    }
+    line.hidden = false;
+    line.replaceChildren();
+    if (working) {
+      const start = state.turnStart.get(s.id) || s.lastSubmitAt || s.lastPromptTime;
+      line.append(
+        el('span', 'spinner'),
+        el('span', '', start ? `Working · ${elapsed(Date.now() - start)}` : 'Working')
+      );
+    } else {
+      line.hidden = true;
+    }
+  }
+  setInterval(() => state.current && renderStatus(), 1000);
+
+  let chatLoading = false;
+  let chatAgain = false;
+  async function loadChat(first) {
+    const id = state.current;
+    const s = state.sessions.get(id);
+    if (!s || !hasChat(s)) return;
+    if (chatLoading) {
+      chatAgain = true;
+      return;
+    }
+    chatLoading = true;
+    try {
+      const ctx = isPreview(s) ? 'chat-preview' : 'chat-history';
+      const data = await api(`/api/sessions/${encodeURIComponent(id)}/last-response?context=${ctx}`);
+      if (state.current !== id) return;
+      const messages = Array.isArray(data?.messages) ? data.messages : [];
+      const tools = Array.isArray(data?.tools) ? data.tools : [];
+      const sig = `${messages.length}|${tools.length}|${messages.at(-1)?.text?.length || 0}|${tools.map((t) => t.status).join('')}`;
+      if (!first && state.chat?.sig === sig) return;
+      state.chat = { sessionId: id, messages, tools, sig };
+      renderThread(first);
+    } catch (e) {
+      if (first) $('threadInner').replaceChildren(el('p', 'msg note', `Could not read the conversation: ${e.message}`));
+    } finally {
+      chatLoading = false;
+      if (chatAgain) {
+        chatAgain = false;
+        loadChat(false);
+      }
+    }
+  }
+  const reloadChat = debounce(() => loadChat(false), 250);
+
+  function nearBottom() {
+    const t = $('thread');
+    return t.scrollHeight - t.scrollTop - t.clientHeight < 80;
+  }
+  function scrollToBottom() {
+    const t = $('thread');
+    t.scrollTop = t.scrollHeight;
+  }
+
+  function renderThread(forceBottom) {
+    const { messages, tools, sessionId } = state.chat;
+    const stick = forceBottom || nearBottom();
+    const inner = $('threadInner');
+    const openTools = new Set([...inner.querySelectorAll('details[open][data-tool]')].map((d) => d.dataset.tool));
+    const openGroups = new Set([...inner.querySelectorAll('details.tools[open]')].map((d) => d.dataset.at));
+    const frag = document.createDocumentFragment();
+    const toolsAt = new Map();
+    for (const t of tools) {
+      const at = Math.min(Math.max(0, t.at | 0), messages.length);
+      if (!toolsAt.has(at)) toolsAt.set(at, []);
+      toolsAt.get(at).push(t);
+    }
+    for (let i = 0; i <= messages.length; i++) {
+      if (toolsAt.has(i)) frag.append(renderToolGroup(sessionId, i, toolsAt.get(i), openTools, openGroups));
+      if (i === messages.length) break;
+      frag.append(renderMessage(messages[i]));
+    }
+    // Messages sent from here that the transcript does not show yet.
+    const now = Date.now();
+    state.pending = state.pending.filter((p) => {
+      if (p.sessionId !== sessionId) return true;
+      const seen = messages.some(
+        (m) =>
+          m.role === 'user' && Date.parse(m.timestamp || '') >= p.at - 5000 && normalize(m.text) === normalize(p.text)
+      );
+      return !seen && now - p.at < 120e3;
+    });
+    for (const p of state.pending)
+      if (p.sessionId === sessionId) frag.append(renderMessage({ role: 'user', text: p.text }, true));
+    if (!messages.length && !state.pending.some((p) => p.sessionId === sessionId)) {
+      frag.append(el('p', 'msg note', 'No messages yet.'));
+    }
+    inner.replaceChildren(frag);
+    if (stick) scrollToBottom();
+  }
+  const normalize = (t) =>
+    String(t || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  function renderMessage(m, pending) {
+    const role = m.role === 'user' || m.role === 'assistant' ? m.role : 'note';
+    const wrap = el('div', `msg ${role}${pending ? ' pending' : ''}`);
+    if (role === 'user') {
+      const b = el('div', 'bubble', m.text || '');
+      wrap.append(b);
+    } else if (role === 'assistant') {
+      wrap.append(renderMarkdown(m.text));
+    } else {
+      wrap.textContent = m.text || '';
+    }
+    return wrap;
+  }
+
+  function renderToolGroup(sessionId, at, list, openTools, openGroups) {
+    const group = el('details', 'tools');
+    group.dataset.at = String(at);
+    if (openGroups.has(String(at))) group.open = true;
+    const sum = el('summary');
+    const running = list.some((t) => t.status === 'pending');
+    const failed = list.filter((t) => t.status === 'error').length;
+    const names = [...new Set(list.map((t) => t.name))].slice(0, 3).join(', ');
+    sum.innerHTML = SVG_CHEVRON;
+    sum.append(
+      document.createTextNode(
+        `${list.length === 1 ? list[0].name : `${list.length} tool calls`}${list.length > 1 && names ? ` · ${names}` : ''}${failed ? ` · ${failed} failed` : ''}${running ? ' · running' : ''}`
+      )
+    );
+    group.append(sum);
+    for (const t of list) {
+      const d = el('details', 'tool');
+      d.dataset.tool = t.id;
+      const s = el('summary');
+      s.append(
+        el('span', '', t.name),
+        el('span', `st ${t.status}`, t.status === 'pending' ? 'running' : t.status === 'error' ? 'failed' : '')
+      );
+      const body = el('div', 'tool-body');
+      d.append(s, body);
+      d.addEventListener('toggle', () => d.open && loadTool(sessionId, t.id, body));
+      if (openTools.has(t.id)) {
+        d.open = true;
+        loadTool(sessionId, t.id, body);
+      }
+      group.append(d);
+    }
+    return group;
+  }
+
+  async function loadTool(sessionId, toolId, body) {
+    const key = `${sessionId}:${toolId}`;
+    let tool = state.toolCache.get(key);
+    if (!tool) {
+      body.replaceChildren(el('div', 'lbl', 'Loading…'));
+      try {
+        const data = await api(
+          `/api/sessions/${encodeURIComponent(sessionId)}/last-response?context=chat-history&toolId=${encodeURIComponent(toolId)}`
+        );
+        tool = data?.tool;
+        if (tool && tool.status !== 'pending') state.toolCache.set(key, tool);
+      } catch (e) {
+        body.replaceChildren(el('div', 'lbl', `Could not load: ${e.message}`));
+        return;
+      }
+    }
+    if (!tool) {
+      body.replaceChildren(el('div', 'lbl', 'No details.'));
+      return;
+    }
+    const parts = [];
+    if (tool.input) parts.push(el('div', 'lbl', 'Input'), el('pre', '', tool.input));
+    if (tool.output) parts.push(el('div', 'lbl', 'Output'), el('pre', '', tool.output));
+    body.replaceChildren(...(parts.length ? parts : [el('div', 'lbl', 'No details.')]));
+  }
+
+  // ─── Approvals ──────────────────────────────────────────────
+
+  function renderApproval() {
+    const box = $('approval');
+    const s = state.sessions.get(state.current);
+    const item = s ? approvalFor(s.id) : null;
+    if (!s && state.gone?.id === state.current) {
+      renderGone(box, state.gone);
+      return;
+    }
+    if (s && exited(s)) {
+      renderExited(box, s);
+      return;
+    }
+    if (s && state.menu?.sessionId === s.id && (!item || item.answerInTerminal)) {
+      renderMenu(box, s, state.menu);
+      return;
+    }
+    if (!item) {
+      box.hidden = true;
+      box.replaceChildren();
+      syncComposer();
+      return;
+    }
+    box.hidden = false;
+    const title =
+      item.kind === 'question' ? `${agentLabel(s.mode)} has a question` : `${agentLabel(s.mode)} wants permission`;
+    const parts = [el('h3', '', title)];
+    const detail = [item.toolName, item.toolSummary || item.message].filter(Boolean).join(': ');
+    if (detail) parts.push(el('p', 'ap-detail', detail));
+    const actions = el('div', 'ap-actions');
+    if (item.answerInTerminal) {
+      if (item.context) parts.push(el('pre', '', item.context.split('\n').slice(-14).join('\n')));
+      const a = el('a', 'btn primary', 'Answer in terminal');
+      a.href = `/session/${encodeURIComponent(s.id)}`;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      actions.append(a);
+    } else if (Array.isArray(item.options) && item.options.length) {
+      for (const o of item.options) {
+        const b = el('button', `btn opt${o.n === 1 ? ' primary' : ''}`, `${o.n}. ${o.label}`);
+        b.type = 'button';
+        b.addEventListener('click', () => answer(item, { action: 'option', option: o.n }, actions));
+        actions.append(b);
+      }
+      const esc = el('button', 'btn ghost', 'Dismiss (Esc)');
+      esc.type = 'button';
+      esc.addEventListener('click', () => answer(item, { action: 'deny' }, actions));
+      actions.append(esc);
+    } else {
+      const yes = el('button', 'btn primary', 'Allow');
+      const no = el('button', 'btn', 'Deny');
+      yes.type = no.type = 'button';
+      yes.addEventListener('click', () => answer(item, { action: 'approve' }, actions));
+      no.addEventListener('click', () => answer(item, { action: 'deny' }, actions));
+      actions.append(yes, no);
+    }
+    parts.push(actions);
+    box.replaceChildren(...parts);
+    syncComposer();
+    if (nearBottom()) requestAnimationFrame(scrollToBottom);
+  }
+
+  async function answer(item, body, actions) {
+    for (const b of actions.querySelectorAll('button')) b.disabled = true;
+    try {
+      await api(`/api/approvals/${encodeURIComponent(item.id)}/answer`, { method: 'POST', body });
+      state.approvals = state.approvals.filter((a) => a.id !== item.id);
+      renderApproval();
+      renderList();
+    } catch (e) {
+      toast(`Not sent: ${e.message}`);
+      for (const b of actions.querySelectorAll('button')) b.disabled = false;
+      loadApprovals();
+    }
+  }
+
+  // ─── The agent's screen: menus it draws, and exits ──────────
+
+  // A menu the agent drew in its pane (folder trust, login, a Codex approval, a picker).
+  // Found only with a key hint on screen, so Claude's own `❯` prompt is never taken for one.
+  // Claude writes "Enter to confirm · Esc to cancel", Codex "enter select · esc back".
+  const MENU_HINT =
+    /enter (to )?(confirm|select|continue)|esc (to )?(cancel|go back|back|exit)|↑\/?↓ to (navigate|select)|press enter/i;
+  const SCROLL_MARK = /^\s*[↑↓]\s*$/; // a long menu's "more above/below" line
+  const MARK = /^\s*[❯›▶>]\s+/;
+
+  function parseMenu(text) {
+    const lines = String(text || '')
+      .split('\n')
+      .map((l) => l.replace(/\s+$/, ''));
+    while (lines.length && !lines.at(-1)) lines.pop();
+    const tail = lines.slice(-40);
+    const hintAt = tail.findLastIndex((l) => MENU_HINT.test(l));
+    if (hintAt < 0) return null;
+    // The selected option: the last marked line above the hint.
+    let sel = -1;
+    for (let i = hintAt; i >= Math.max(0, hintAt - 25); i--) {
+      if (MARK.test(tail[i])) {
+        sel = i;
+        break;
+      }
+    }
+    // The option block: the run of non-blank lines around the selection.
+    const options = [];
+    let selected = -1;
+    if (sel >= 0) {
+      let a = sel;
+      let b = sel;
+      while (a > 0 && tail[a - 1].trim() && !MENU_HINT.test(tail[a - 1]) && !SCROLL_MARK.test(tail[a - 1])) a--;
+      while (b < hintAt - 1 && tail[b + 1].trim() && !MENU_HINT.test(tail[b + 1]) && !SCROLL_MARK.test(tail[b + 1]))
+        b++;
+      // A numbered menu: only numbered lines are options, the rest continue the one above.
+      // Unnumbered (the trust dialog): every line is an option.
+      const NUM = /^\d+[.)]\s/;
+      const text = (i) => tail[i].replace(MARK, '').trim();
+      const numbered = NUM.test(text(sel));
+      for (let i = a; i <= b; i++) {
+        if (numbered && !NUM.test(text(i))) {
+          if (options.length) options.at(-1).more = `${options.at(-1).more || ''} ${text(i)}`.trim();
+          continue;
+        }
+        if (i === sel) selected = options.length;
+        options.push({ label: text(i) });
+      }
+      // A first line that is a heading rather than an option (no number, before the selection).
+      if (options.length > 2 && selected > 0 && !/^\d+[.)]/.test(options[0].label) && /[:?]$/.test(options[0].label)) {
+        options.shift();
+        selected--;
+      }
+    }
+    for (const o of options) {
+      const m = /^(\d)[.)]\s+(.*)$/.exec(o.label);
+      if (m) {
+        o.digit = m[1];
+        o.label = m[2];
+      }
+      // Columns padded with spaces (a description beside the name): keep them apart.
+      o.label = o.label.replace(/\s{2,}/g, ' · ');
+    }
+    const top = Math.max(0, (sel >= 0 ? sel : hintAt) - 14);
+    const snapshot = tail
+      .slice(top, hintAt + 1)
+      .join('\n')
+      .replace(/^\n+/, '');
+    return { snapshot, options, selected, sig: tail.slice(top, hintAt + 1).join('\n') };
+  }
+
+  async function keys(id, input) {
+    await api(`/api/sessions/${encodeURIComponent(id)}/input`, { method: 'POST', body: { input } });
+  }
+
+  async function pickOption(menu, index, actions) {
+    for (const b of actions.querySelectorAll('button')) b.disabled = true;
+    const o = menu.options[index];
+    try {
+      if (o.digit) await keys(menu.sessionId, o.digit);
+      else {
+        const delta = index - menu.selected;
+        const step = delta > 0 ? '\x1b[B' : '\x1b[A';
+        for (let i = 0; i < Math.abs(delta); i++) {
+          await keys(menu.sessionId, step);
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        await keys(menu.sessionId, '\r');
+      }
+    } catch (e) {
+      toast(`Not sent: ${e.message}`);
+    }
+    state.menu = null;
+    setTimeout(() => loadScreen(), 600);
+  }
+
+  function renderMenu(box, s, menu) {
+    box.hidden = false;
+    const readable = menu.options.length >= 2 && menu.selected >= 0;
+    // The screen itself only when the choices could not be read off it.
+    const parts = [el('h3', '', `${agentLabel(s.mode)} is waiting for a choice`)];
+    if (!readable) parts.push(el('pre', '', menu.snapshot));
+    const actions = el('div', 'ap-actions');
+    if (readable) {
+      menu.options.forEach((o, i) => {
+        const b = el(
+          'button',
+          `btn opt${i === menu.selected ? ' current' : ''}`,
+          o.digit ? `${o.digit}. ${o.label}` : o.label
+        );
+        b.type = 'button';
+        b.addEventListener('click', () => pickOption(menu, i, actions));
+        actions.append(b);
+      });
+    }
+    for (const [label, input] of [
+      ['↑', '\x1b[A'],
+      ['↓', '\x1b[B'],
+      ['Enter', '\r'],
+      ['Esc', '\x1b'],
+    ]) {
+      const b = el('button', 'btn key', label);
+      b.type = 'button';
+      b.addEventListener('click', async () => {
+        try {
+          await keys(s.id, input);
+        } catch (e) {
+          toast(`Not sent: ${e.message}`);
+        }
+        setTimeout(() => loadScreen(), 400);
+      });
+      actions.append(b);
+    }
+    parts.push(actions);
+    box.replaceChildren(...parts);
+    syncComposer();
+  }
+
+  function renderExited(box, s) {
+    box.hidden = false;
+    const parts = [el('h3', '', `${agentLabel(s.mode)} has exited`)];
+    if (state.screenText) {
+      const last = state.screenText
+        .split('\n')
+        .map((l) => l.trimEnd())
+        .filter(Boolean)
+        .slice(-8)
+        .join('\n');
+      if (last) parts.push(el('pre', '', last));
+    }
+    const actions = el('div', 'ap-actions');
+    const b = el('button', 'btn primary', `Restart ${agentLabel(s.mode)}`);
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/mobile/sessions/${encodeURIComponent(s.id)}/restart`, { method: 'POST', body: {} });
+        s.paneExit = null;
+        state.screenSig = '';
+        renderApproval();
+        setTimeout(() => {
+          refreshSessions();
+          loadScreen();
+        }, 1200);
+      } catch (e) {
+        toast(`Restart failed: ${e.message}`);
+        b.disabled = false;
+      }
+    });
+    actions.append(b);
+    parts.push(actions);
+    box.replaceChildren(...parts);
+    syncComposer();
+  }
+
+  function renderGone(box, g) {
+    box.hidden = false;
+    const actions = el('div', 'ap-actions');
+    const b = el('button', 'btn primary', `New ${agentLabel(g.mode)} chat in ${baseName(g.workingDir)}`);
+    b.type = 'button';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        const created = await api('/api/sessions', {
+          method: 'POST',
+          body: { workingDir: g.workingDir, mode: g.mode },
+        });
+        const id = created?.session?.id || created?.id;
+        await api(`/api/sessions/${encodeURIComponent(id)}/interactive`, { method: 'POST', body: {} });
+        await loadSessions();
+        go(`#/s/${id}`);
+      } catch (e) {
+        toast(`Could not start: ${e.message}`);
+        b.disabled = false;
+      }
+    });
+    actions.append(b);
+    box.replaceChildren(
+      el('h3', '', 'This session has ended'),
+      el('p', 'ap-detail', 'Codeman closed it when the agent quit.'),
+      actions
+    );
+    syncComposer();
+  }
+
+  let screenBusy = false;
+  async function loadScreen() {
+    const id = state.current;
+    if (!id || screenBusy) return;
+    screenBusy = true;
+    try {
+      const data = await api(`/api/mobile/sessions/${encodeURIComponent(id)}/screen`);
+      if (state.current !== id) return;
+      state.screenText = data?.text || '';
+      const s = state.sessions.get(id);
+      if (s && data?.exited && !s.paneExit) s.paneExit = { status: 0, at: Date.now() };
+      if (s && !data?.exited && s.paneExit) s.paneExit = null;
+      const menu = data?.exited ? null : parseMenu(state.screenText);
+      state.menu = menu ? { ...menu, sessionId: id } : null;
+      const sig = `${!!data?.exited}|${menu?.sig || ''}`;
+      if (sig !== state.screenSig) {
+        state.screenSig = sig;
+        renderApproval();
+        renderList();
+      }
+      renderStatus();
+      syncComposer();
+    } catch {
+      /* keep the last reading */
+    } finally {
+      screenBusy = false;
+    }
+  }
+
+  // ─── Composer ───────────────────────────────────────────────
+
+  function autosize() {
+    const ta = $('input');
+    ta.style.height = 'auto';
+    // Hidden (the chat pane off screen) it measures 0: leave the CSS height until it shows.
+    if (ta.scrollHeight > 0) ta.style.height = `${Math.min(ta.scrollHeight, window.innerHeight * 0.4)}px`;
+  }
+
+  function composeBlock(s) {
+    if (!s) return 'This session has ended';
+    if (!hasChat(s)) return 'No chat for this agent';
+    if (exited(s)) return 'The agent has exited';
+    if (state.menu?.sessionId === s.id) return 'Answer the menu above first';
+    if (approvalFor(s.id)) return 'Answer the request above first';
+    return '';
+  }
+
+  function syncComposer() {
+    const s = state.sessions.get(state.current);
+    const block = composeBlock(s);
+    const ta = $('input');
+    ta.disabled = !!block && !block.startsWith('Answer');
+    ta.placeholder = block || `Message ${agentLabel(s?.mode)}`;
+    $('composer').classList.toggle('disabled', !!block);
+    $('sendBtn').disabled = !!block || state.sending || !ta.value.trim();
+  }
+
+  async function send() {
+    const id = state.current;
+    const s = state.sessions.get(id);
+    const ta = $('input');
+    let text = ta.value.replace(/\r\n?/g, '\n').trimEnd();
+    if (!text.trim() || state.sending) return;
+    const block = composeBlock(s);
+    if (block) {
+      toast(block);
+      return;
+    }
+    await loadScreen();
+    const late = composeBlock(state.sessions.get(id));
+    if (late || state.current !== id) {
+      if (late) toast(late);
+      return;
+    }
+    const paneChat = isPreview(s) ? s.mode : null;
+    if (paneChat && text.includes('\n')) {
+      toast('This agent takes one line at a time here. Use the terminal for multiline messages.');
+      return;
+    }
+    if (text.length > 64 * 1024) {
+      toast('Message too long');
+      return;
+    }
+    state.sending = true;
+    const pending = { sessionId: id, text, at: Date.now() };
+    state.pending.push(pending);
+    ta.value = '';
+    state.drafts.delete(id);
+    autosize();
+    syncComposer();
+    if (state.chat?.sessionId === id) renderThread(true);
+    const seq = ++state.seq;
+    let ok = false;
+    let err = '';
+    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 600 * attempt));
+      try {
+        await api(`/api/sessions/${encodeURIComponent(id)}/input`, {
+          method: 'POST',
+          body: { input: `${text}\r`, useMux: true, clientId: state.clientId, seq, ...(paneChat ? { paneChat } : {}) },
+        });
+        ok = true;
+      } catch (e) {
+        err = e.message;
+        if (/^HTTP 4|refus|not|invalid|busy|dialog/i.test(err)) break;
+      }
+    }
+    state.sending = false;
+    if (ok) {
+      state.turnStart.set(id, Date.now());
+      reloadChat();
+      setTimeout(reloadChat, 1500);
+    } else {
+      state.pending = state.pending.filter((p) => p !== pending);
+      if (state.current === id) {
+        ta.value = ta.value ? `${text}\n\n${ta.value}` : text;
+        autosize();
+        if (state.chat?.sessionId === id) renderThread(false);
+      } else state.drafts.set(id, text);
+      toast(`Not sent: ${err}`);
+    }
+    syncComposer();
+  }
+
+  async function stop() {
+    const id = state.current;
+    if (!id) return;
+    try {
+      await api(`/api/sessions/${encodeURIComponent(id)}/input`, { method: 'POST', body: { input: '\x1b' } });
+    } catch (e) {
+      toast(`Stop failed: ${e.message}`);
+    }
+  }
+
+  // ─── New chat ───────────────────────────────────────────────
+
+  const agentInfo = (mode) => state.config.agents.find((a) => a.id === mode) || null;
+  const tildify = (p) => (state.home && p.startsWith(state.home) ? `~${p.slice(state.home.length)}` : p);
+
+  let newAgent = null;
+  async function openNew() {
+    const sheet = $('newSheet');
+    $('newError').hidden = true;
+    $('nameInput').value = '';
+    const agents = state.config.agents.filter(
+      (a) => state.config.chatModes.includes(a.id) || state.config.previewModes.includes(a.id)
+    );
+    newAgent = newAgent && agents.some((a) => a.id === newAgent) ? newAgent : agents[0]?.id;
+    const chips = $('agentChips');
+    chips.replaceChildren(
+      ...agents.map((a) => {
+        const c = el('button', 'chip', a.label);
+        c.type = 'button';
+        c.setAttribute('role', 'radio');
+        c.setAttribute('aria-checked', String(a.id === newAgent));
+        c.addEventListener('click', () => {
+          newAgent = a.id;
+          for (const x of chips.children) x.setAttribute('aria-checked', String(x === c));
+          fillModels();
+        });
+        return c;
+      })
+    );
+    fillModels();
+    // Folder shortcuts: recent session folders first, then Codeman cases.
+    const dirs = [];
+    const add = (d) => d && !dirs.includes(d) && dirs.push(d);
+    for (const s of [...state.sessions.values()].sort((a, b) => (b.lastActivityAt || 0) - (a.lastActivityAt || 0)))
+      add(s.workingDir);
+    try {
+      const cases = await api('/api/cases');
+      for (const c of Array.isArray(cases) ? cases : []) if (c.location === 'local') add(c.path);
+    } catch {
+      /* shortcuts only */
+    }
+    $('dirChips').replaceChildren(
+      ...dirs.slice(0, 6).map((d) => {
+        const c = el('button', 'chip', baseName(d));
+        c.type = 'button';
+        c.title = d;
+        c.addEventListener('click', () => browse(d));
+        return c;
+      })
+    );
+    $('dirInput').value = '';
+    sheet.showModal();
+    $('nameInput').blur();
+    if (!state.browsePath) await browse(null);
+    else await browse(state.browsePath);
+  }
+
+  /** The model menu for the agent picked in the sheet: "Default" (the agent's own) plus its list. */
+  function fillModels() {
+    const info = agentInfo(newAgent);
+    const sel = $('modelSelect');
+    const models = info?.createVia ? info.models || [] : [];
+    $('modelField').hidden = models.length === 0;
+    const def = el('option', '', info?.defaultLabel ? `Default (${info.defaultLabel})` : 'Default');
+    def.value = '';
+    const last = localStorage.getItem(`m:model:${newAgent}`) || '';
+    sel.replaceChildren(
+      def,
+      ...models.map((m) => {
+        const o = el('option', '', m.label === m.id ? m.id : `${m.label}`);
+        o.value = m.id;
+        return o;
+      })
+    );
+    sel.value = models.some((m) => m.id === last) ? last : '';
+  }
+
+  /** Shows a folder's subfolders in the sheet and makes it the chosen folder. null: ~/Projects. */
+  let browseSeq = 0;
+  async function browse(path) {
+    const seq = ++browseSeq;
+    const list = $('brList');
+    let data;
+    try {
+      if (path === null) {
+        const root = await api('/api/filesystem/browse');
+        // Without a path Codeman opens its cases folder; the home root is listed among the roots.
+        const roots = Array.isArray(root?.roots) ? root.roots : [];
+        state.home =
+          (roots.find((r) => r.label === 'Home') || roots.slice().sort((a, b) => a.path.length - b.path.length)[0])
+            ?.path || '';
+        try {
+          data = await api(`/api/filesystem/browse?path=${encodeURIComponent(`${state.home}/Projects`)}`);
+        } catch {
+          data = root;
+        }
+      } else {
+        data = await api(`/api/filesystem/browse?path=${encodeURIComponent(path)}`);
+      }
+    } catch (e) {
+      if (seq !== browseSeq) return;
+      list.replaceChildren(el('li', 'br-empty', e.message));
+      return;
+    }
+    if (seq !== browseSeq) return;
+    if (!state.home) state.home = (data.roots || []).find((r) => r.label === 'Home')?.path || '';
+    state.browsePath = data.path;
+    $('dirInput').value = data.path;
+    // Long paths keep their end, the part that tells folders apart.
+    const shown = tildify(data.path);
+    const parts = shown.split('/');
+    $('brPath').textContent = shown.length > 34 && parts.length > 3 ? `…/${parts.slice(-2).join('/')}` : shown;
+    $('brPath').title = data.path;
+    $('brUp').disabled = !data.parent;
+    $('brUp').onclick = () => data.parent && browse(data.parent);
+    const dirs = (data.entries || []).filter((e) => e.type === 'directory');
+    list.replaceChildren(
+      ...(dirs.length
+        ? dirs.map((d) => {
+            const li = el('li');
+            const b = el('button', 'br-item');
+            b.type = 'button';
+            b.innerHTML = SVG_FOLDER;
+            b.append(el('span', '', d.name));
+            b.insertAdjacentHTML('beforeend', SVG_CHEVRON);
+            b.addEventListener('click', () => browse(d.path));
+            li.append(b);
+            return li;
+          })
+        : [el('li', 'br-empty', 'No subfolders')])
+    );
+    list.scrollTop = 0;
+  }
+
+  async function startNew(ev) {
+    ev.preventDefault();
+    const err = $('newError');
+    const dir = $('dirInput').value.trim();
+    if (!newAgent || !dir.startsWith('/')) {
+      err.textContent = 'Pick an agent and a folder.';
+      err.hidden = false;
+      return;
+    }
+    const btn = $('startBtn');
+    btn.disabled = true;
+    try {
+      const body = { workingDir: dir, mode: newAgent };
+      const name = $('nameInput').value.trim();
+      if (name) body.name = name;
+      const info = agentInfo(newAgent);
+      const model = $('modelField').hidden ? '' : $('modelSelect').value;
+      if (model && info?.createVia) {
+        const via = info.createVia;
+        if (via.field) body[via.field] = { [via.param]: model };
+        else body[via.param] = model;
+      }
+      localStorage.setItem(`m:model:${newAgent}`, model);
+      const created = await api('/api/sessions', { method: 'POST', body });
+      const id = created?.session?.id || created?.id;
+      if (!id) throw new Error('No session id returned');
+      await api(`/api/sessions/${encodeURIComponent(id)}/interactive`, { method: 'POST', body: {} });
+      $('newSheet').close();
+      await loadSessions();
+      go(`#/s/${id}`);
+    } catch (e) {
+      err.textContent = e.message;
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ─── Session actions: rename, model, restart, close ─────────
+
+  function sheetHead(title, sub) {
+    const head = [el('h2', '', title)];
+    head[0].id = 'actTitle';
+    if (sub) head.push(el('p', 'sheet-sub', sub));
+    return head;
+  }
+  function sheetButton(label, cls, onClick) {
+    const b = el('button', `act ${cls || ''}`, label);
+    b.type = 'button';
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function showSheet(...children) {
+    $('actBody').replaceChildren(...children);
+    const d = $('actSheet');
+    if (!d.open) d.showModal();
+  }
+  const closeSheet = () => $('actSheet').open && $('actSheet').close();
+  const cancelButton = () => sheetButton('Cancel', 'cancel', closeSheet);
+
+  function openActions(id) {
+    const s = state.sessions.get(id);
+    if (!s) return;
+    const title = s.name || baseName(s.workingDir);
+    const model = typeof s.displayModel === 'string' ? s.displayModel : s.displayModel?.model;
+    const sub = [agentLabel(s.mode), model, tildify(s.workingDir || '')].filter(Boolean).join(' · ');
+    const items = [];
+    if (id !== state.current) items.push(sheetButton('Open', '', () => (closeSheet(), go(`#/s/${id}`))));
+    items.push(sheetButton('Rename', '', () => openRename(s)));
+    const info = agentInfo(s.mode);
+    if (info?.switchVia && !exited(s)) items.push(sheetButton('Change model', '', () => openModel(s)));
+    if (exited(s) && s.paneExit) items.push(sheetButton('Restart agent', '', () => restartSession(s)));
+    items.push(
+      sheetButton('Open terminal', '', () => {
+        closeSheet();
+        window.open(`/session/${encodeURIComponent(id)}`, '_blank', 'noopener');
+      })
+    );
+    items.push(sheetButton('Close session', 'danger', () => confirmClose([s])));
+    showSheet(...sheetHead(title, sub), el('div', 'act-list'), cancelButton());
+    $('actBody')
+      .querySelector('.act-list')
+      .append(...items);
+  }
+
+  function openRename(s) {
+    const input = el('input');
+    input.value = s.name || '';
+    input.placeholder = baseName(s.workingDir);
+    input.autocomplete = 'off';
+    const save = async () => {
+      try {
+        await api(`/api/sessions/${encodeURIComponent(s.id)}/name`, {
+          method: 'PUT',
+          body: { name: input.value.trim() },
+        });
+        closeSheet();
+        refreshSessions();
+      } catch (e) {
+        toast(`Rename failed: ${e.message}`);
+      }
+    };
+    input.addEventListener('keydown', (ev) => ev.key === 'Enter' && (ev.preventDefault(), save()));
+    const actions = el('div', 'sheet-actions');
+    actions.append(sheetButton('Cancel', 'btn ghost', closeSheet), sheetButton('Save', 'btn primary', save));
+    showSheet(...sheetHead('Rename'), input, actions);
+    setTimeout(() => input.focus(), 50);
+  }
+
+  /** Why typing a command into this session now would go wrong, or ''. */
+  function typingBlock(s) {
+    if (exited(s)) return 'The agent has exited';
+    if (s.isWorking) return 'Wait until the agent has finished its turn';
+    if (state.menu?.sessionId === s.id || approvalFor(s.id)) return 'Answer the open question first';
+    return '';
+  }
+
+  async function typeCommand(s, command) {
+    if (state.current === s.id) await loadScreen();
+    const block = typingBlock(state.sessions.get(s.id) || s);
+    if (block) throw new Error(block);
+    await api(`/api/sessions/${encodeURIComponent(s.id)}/input`, {
+      method: 'POST',
+      body: { input: `${command}\r`, useMux: true, clientId: state.clientId, seq: ++state.seq },
+    });
+  }
+
+  function openModel(s) {
+    const info = agentInfo(s.mode);
+    const block = typingBlock(s);
+    if (block) {
+      toast(block);
+      return;
+    }
+    // Both CLIs save an in-session switch as their default for new sessions; the New chat
+    // sheet's model applies to that session only. Say so before switching.
+    const note = el(
+      'p',
+      'sheet-text',
+      `${agentLabel(s.mode)} also saves this as its default for new sessions. To try a model for one session only, pick it when starting a new chat.`
+    );
+    const current = typeof s.displayModel === 'string' ? s.displayModel : s.displayModel?.model || '';
+    if (info.switchVia.kind === 'picker') {
+      // The agent draws its own menu; the chat's menu card answers it.
+      const open = sheetButton(`Open ${agentLabel(s.mode)}'s model menu`, '', () => {
+        closeSheet();
+        go(`#/s/${s.id}`);
+        typeCommand(s, info.switchVia.command)
+          .then(() => setTimeout(loadScreen, 700))
+          .catch((e) => toast(e.message));
+      });
+      const list = el('div', 'act-list');
+      list.append(open);
+      showSheet(...sheetHead('Change model', current ? `Now: ${current}` : ''), note, list, cancelButton());
+      return;
+    }
+    const list = el('div', 'act-list');
+    for (const m of info.models) {
+      const on = current.toLowerCase().includes(m.id.toLowerCase());
+      list.append(
+        sheetButton(m.label, on ? 'current' : '', async () => {
+          try {
+            await typeCommand(s, `${info.switchVia.command} ${m.id}`);
+            closeSheet();
+            toast(`Switching to ${m.label}`);
+            setTimeout(refreshSessions, 1500);
+          } catch (e) {
+            toast(e.message);
+          }
+        })
+      );
+    }
+    showSheet(...sheetHead('Change model', current ? `Now: ${current}` : ''), note, list, cancelButton());
+  }
+
+  async function restartSession(s) {
+    closeSheet();
+    try {
+      await api(`/api/mobile/sessions/${encodeURIComponent(s.id)}/restart`, { method: 'POST', body: {} });
+      toast('Restarting the agent');
+      setTimeout(() => {
+        refreshSessions();
+        if (state.current === s.id) loadScreen();
+      }, 1200);
+    } catch (e) {
+      toast(`Restart failed: ${e.message}`);
+    }
+  }
+
+  function confirmClose(list) {
+    const one = list.length === 1 ? list[0] : null;
+    const title = one ? `Close “${one.name || baseName(one.workingDir)}”?` : `Close ${list.length} exited sessions?`;
+    const busy = list.some((s) => s.isWorking);
+    const text = one
+      ? `${busy ? 'The agent is working right now. ' : ''}This stops the agent and removes the session from Codeman. The conversation stays in the agent's own history.`
+      : 'This removes them from Codeman. Their conversations stay in the agents’ own history.';
+    const go2 = sheetButton(one ? 'Close session' : 'Close all', 'danger', async () => {
+      go2.disabled = true;
+      let failed = 0;
+      for (const s of list) {
+        try {
+          await api(`/api/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        } catch {
+          failed++;
+        }
+      }
+      closeSheet();
+      if (failed) toast(`${failed} could not be closed`);
+      if (list.some((s) => s.id === state.current)) {
+        state.gone = null;
+        go('#/');
+        closeChat();
+      }
+      refreshSessions();
+    });
+    showSheet(...sheetHead(title), el('p', 'sheet-text', text), el('div', 'act-list'), cancelButton());
+    $('actBody').querySelector('.act-list').append(go2);
+  }
+
+  // ─── Live updates ───────────────────────────────────────────
+
+  const refreshSessions = debounce(() => loadSessions().catch(() => {}), 400);
+  const refreshApprovals = debounce(() => loadApprovals(), 300);
+
+  function connect() {
+    const es = new EventSource(`/api/events?sessions=__mobile_none__&clientId=${state.clientId}`);
+    const conn = $('conn');
+    es.addEventListener('open', () => {
+      conn.classList.add('live');
+      refreshSessions();
+      refreshApprovals();
+    });
+    es.addEventListener('error', () => conn.classList.remove('live'));
+    const sid = (d) => d?.sessionId || d?.id || d?.session?.id;
+    const parse = (e) => {
+      try {
+        return e.data ? JSON.parse(e.data) : {};
+      } catch {
+        return {};
+      }
+    };
+    for (const name of ['session:created', 'session:deleted', 'session:exit', 'session:error', 'session:updated']) {
+      es.addEventListener(name, () => refreshSessions());
+    }
+    for (const name of ['session:working', 'session:idle']) {
+      es.addEventListener(name, (e) => {
+        const d = parse(e);
+        const id = sid(d);
+        const s = state.sessions.get(id);
+        if (s) {
+          s.isWorking = name === 'session:working';
+          if (s.isWorking && !state.turnStart.has(id)) state.turnStart.set(id, Date.now());
+          if (!s.isWorking) state.turnStart.delete(id);
+          s.lastActivityAt = Date.now();
+          renderList();
+        }
+        if (id === state.current) {
+          renderStatus();
+          syncComposer();
+          reloadChat();
+        }
+        refreshSessions();
+      });
+    }
+    es.addEventListener('transcript:update', (e) => {
+      if (sid(parse(e)) === state.current) reloadChat();
+    });
+    for (const name of [
+      'approval:pending',
+      'approval:updated',
+      'approval:resolved',
+      'hook:permission_prompt',
+      'hook:elicitation_dialog',
+      'hook:stop',
+    ]) {
+      es.addEventListener(name, () => refreshApprovals());
+    }
+  }
+
+  // Transcripts without update events (Codex, OpenCode, previews) are polled while a turn runs.
+  setInterval(() => {
+    const s = state.sessions.get(state.current);
+    if (s && !document.hidden && (s.isWorking || isPreview(s))) loadChat(false);
+  }, 2500);
+  setInterval(() => !document.hidden && renderList(), 30e3);
+  setInterval(() => state.current && !document.hidden && loadScreen(), 2000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshSessions();
+      refreshApprovals();
+      if (state.current) loadChat(false);
+    }
+  });
+
+  // ─── Routing and layout ─────────────────────────────────────
+
+  function go(hash) {
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+
+  function route() {
+    const m = /^#\/s\/([\w-]+)/.exec(location.hash);
+    if (m) {
+      $('app').dataset.view = 'chat';
+      if (state.current !== m[1]) openChat(m[1]);
+      requestAnimationFrame(autosize);
+    } else {
+      $('app').dataset.view = 'list';
+      if (window.matchMedia('(max-width: 819px)').matches) closeChat();
+    }
+  }
+
+  // iOS Safari shrinks only the visual viewport under the keyboard: size the app to it.
+  function fitViewport() {
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight;
+    document.documentElement.style.setProperty('--app-h', `${Math.round(h)}px`);
+    if (vv) $('app').style.top = `${Math.round(vv.offsetTop)}px`;
+  }
+
+  async function init() {
+    window.visualViewport?.addEventListener('resize', fitViewport);
+    window.visualViewport?.addEventListener('scroll', fitViewport);
+    fitViewport();
+
+    $('newBtn').addEventListener('click', openNew);
+    $('newForm').addEventListener('submit', (ev) => {
+      if (ev.submitter?.value === 'cancel') return;
+      startNew(ev);
+    });
+    $('backBtn').addEventListener('click', () => go('#/'));
+    $('moreBtn').addEventListener('click', () => state.current && openActions(state.current));
+    $('cleanupBtn').addEventListener('click', () =>
+      confirmClose([...state.sessions.values()].filter((s) => exited(s) && !s.isWorking))
+    );
+    $('actSheet').addEventListener('click', (ev) => ev.target === $('actSheet') && closeSheet());
+    $('newSheet').addEventListener('click', (ev) => ev.target === $('newSheet') && $('newSheet').close());
+    $('dirInput').addEventListener('change', () => {
+      const v = $('dirInput')
+        .value.trim()
+        .replace(/^~(?=\/|$)/, state.home || '~');
+      if (v.startsWith('/')) browse(v);
+    });
+    $('composer').addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      send();
+    });
+    $('stopBtn').addEventListener('click', stop);
+    const ta = $('input');
+    ta.addEventListener('input', () => {
+      autosize();
+      syncComposer();
+    });
+    ta.addEventListener('keydown', (ev) => {
+      // Enter sends on a hardware keyboard; Shift+Enter (and the phone's return key) adds a line.
+      const touch = window.matchMedia('(pointer: coarse)').matches;
+      if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing && !touch) {
+        ev.preventDefault();
+        send();
+      }
+    });
+    ta.addEventListener('focus', () => setTimeout(() => nearBottom() || scrollToBottom(), 300));
+    window.addEventListener('hashchange', route);
+
+    try {
+      state.config = await api('/api/mobile/config');
+    } catch {
+      /* defaults: no chat modes */
+    }
+    await Promise.all([loadSessions().catch((e) => toast(`Could not load sessions: ${e.message}`)), loadApprovals()]);
+    route();
+    connect();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

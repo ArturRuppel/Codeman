@@ -184,6 +184,12 @@ console.log('\n[build] content-hash cache busting');
     html = html.replaceAll(`"${original}"`, `"${hashed}"`);
   }
   writeFileSync(join(distPublic, 'index.html'), html);
+  // The mobile client (m/index.html) shares some of those assets, by absolute path.
+  let mobileHtml = readFileSync(join(distPublic, 'm/index.html'), 'utf8');
+  for (const [original, hashed] of Object.entries(manifest)) {
+    mobileHtml = mobileHtml.replaceAll(`"/${original}"`, `"/${hashed}"`);
+  }
+  writeFileSync(join(distPublic, 'm/index.html'), mobileHtml);
 
   // Rewrite sw.js from the SAME manifest that just renamed the files.
   //

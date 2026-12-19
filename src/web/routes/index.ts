@@ -50,3 +50,4 @@ export { registerCliRegistryRoutes } from './cli-registry-routes.js';
 export { registerLocalModelRoutes } from './local-model-routes.js';
 
 export { registerAgentSessionRoutes } from './agent-session-routes.js';
+export { registerMobileRoutes } from './mobile-routes.js';

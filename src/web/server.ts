@@ -284,6 +284,7 @@ import {
   tryWebviewRefererFallback,
   registerCliRegistryRoutes,
   registerLocalModelRoutes,
+  registerMobileRoutes,
 } from './routes/index.js';
 import { escapedWebviewAssetPath, isLostWebviewFrameNavigation } from './webview-proxy.js';
 import { CronService } from '../cron/cron-service.js';
@@ -1208,6 +1209,16 @@ export class WebServer extends EventEmitter {
         .type('text/html; charset=utf-8')
         .send(await this.renderIndexHtml(id));
     });
+    // Phone-first chat client (public/m/). Its own HTML route, like every page here, so the
+    // static plugin never hands it a year of `immutable`; assets are `?v=`-busted.
+    this.app.get('/m', async (_req, reply) => reply.redirect('/m/'));
+    this.app.get('/m/', async (_req, reply) => {
+      const html = await fs.readFile(join(__dirname, 'public', 'm', 'index.html'), 'utf-8');
+      return reply
+        .header('Cache-Control', 'no-cache')
+        .type('text/html; charset=utf-8')
+        .send(this.cacheBustAssets(html));
+    });
     // Service worker must never be cached — browsers check for SW updates on navigation
     this.app.get('/sw.js', async (_req, reply) => {
       return reply
@@ -1493,6 +1504,7 @@ export class WebServer extends EventEmitter {
     registerCustomModelRoutes(this.app);
     registerCliRegistryRoutes(this.app);
     registerLocalModelRoutes(this.app, ctx);
+    registerMobileRoutes(this.app, ctx);
 
     // Cron: build the service from the same context, recompute
     // due times for any persisted jobs, then expose it to its routes.
