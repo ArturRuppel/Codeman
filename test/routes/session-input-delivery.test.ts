@@ -259,3 +259,22 @@ describe('isPlainPromptInput', () => {
     }
   });
 });
+
+describe('input to an agent that is still booting', () => {
+  it('writes nothing, answers 409 and keeps the message retryable', async () => {
+    const { app, ctx } = await createEnvelopeHarness();
+    const session = ctx._session;
+    const send = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/sessions/${ctx._sessionId}/input`,
+        payload: { input: 'hi\r', useMux: true, clientId: 'phone', seq: 1 },
+      });
+    session.waitForBootComposer.mockResolvedValueOnce(false);
+    expect((await send()).statusCode).toBe(409);
+    expect(session.writeBuffer).toHaveLength(0);
+    expect((await send()).statusCode).toBe(200);
+    await vi.waitFor(() => expect(session.lastWrite).toBe('hi\r'));
+    await app.close();
+  });
+});

@@ -202,6 +202,9 @@ export class MockSession extends EventEmitter {
    */
   reattachRemote = vi.fn(async (): Promise<boolean> => true);
 
+  /** Mirrors `Session.waitForBootComposer()`: false means the agent is still booting. */
+  waitForBootComposer = vi.fn(async (): Promise<boolean> => true);
+
   /** Exactly-once input dedup — mirrors Session.shouldApplyInput so route tests
    *  exercising the reliable-delivery path behave like production. */
   private _appliedInputSeq = new Map<string, number>();

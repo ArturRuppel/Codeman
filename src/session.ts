@@ -86,6 +86,11 @@ interface PaneChatComposer {
   idle: boolean;
 }
 
+/** How long after a launch an OpenCode composer may still be on its way. */
+const OPENCODE_BOOT_WINDOW_MS = 60_000;
+/** Input pasted at the first paint was lost; 0.7 s later it arrived. */
+const OPENCODE_COMPOSER_SETTLE_MS = 1_500;
+
 /**
  * The composer readers and prompt gates per pane-chat dialect — the registry's
  * `paneChatDialect` values, never a CLI id. A CLI takes part in guarded pane chat
@@ -2868,6 +2873,7 @@ export class Session extends EventEmitter {
     // is history. Without this the caller's persist-and-broadcast writes the old
     // exit straight back onto a session that is running again.
     this.clearPaneExitForNewPane();
+    this._markCliLaunch();
     console.log('[Session] restartCli: restarted CLI for', this._muxSession.muxName, 'pid', newPid);
     return true;
   }
@@ -3291,6 +3297,7 @@ export class Session extends EventEmitter {
     // Bounds the workspace-trust scan (see _maybeAcceptTrustDialog). Stamped here
     // rather than at PTY spawn so a slow mux attach still counts as startup.
     this._interactiveStartedAt = Date.now();
+    this._markCliLaunch();
     this._trustDialogAttempts = 0;
     this._lastTrustDialogScanAt = 0;
     this._lastPaneProbeTrustDialog = false; // the last pane's verdict, not this one's
@@ -5104,6 +5111,8 @@ export class Session extends EventEmitter {
   private _guardedInputRevision = 0;
   private _guardedPendingWrites = 0;
   private _guardedSubmitInFlight = false;
+  private _cliLaunchedAt = 0;
+  private _composerFirstSeenAt = 0;
   /**
    * Input that arrived while a guarded submit held the lease, in arrival order. Each
    * entry runs when the lease is released; an entry that returns a promise (a mux
@@ -5264,6 +5273,38 @@ export class Session extends EventEmitter {
             : 0,
         };
   }
+  private _markCliLaunch(): void {
+    this._cliLaunchedAt = Date.now();
+    this._composerFirstSeenAt = 0;
+  }
+
+  /**
+   * A booting OpenCode drops whatever is pasted at it, even for a moment after its
+   * composer paints, and tmux reports the paste as delivered. Hold a prompt until the
+   * composer has been up for a while. Only a fresh launch is gated: later, a dialog
+   * covering the composer must still be answerable.
+   *
+   * @returns false when the agent is still booting and nothing should be written.
+   */
+  async waitForBootComposer(timeoutMs = 30_000, pollMs = 250): Promise<boolean> {
+    if (getCli(this.mode)?.capabilities.paneChatDialect !== 'opencode-tui') return true;
+    const mux = this._mux;
+    const pane = this._muxSession?.muxName;
+    if (!mux?.capturePaneText || !pane) return true;
+    const launchedAt = this._cliLaunchedAt;
+    const giveUpAt = Date.now() + timeoutMs;
+    while (Date.now() - launchedAt < OPENCODE_BOOT_WINDOW_MS) {
+      if (!this._composerFirstSeenAt) {
+        const screen = mux.capturePaneText(pane, undefined, { styles: true }) ?? '';
+        if (readOpenCodeChatComposer(screen)) this._composerFirstSeenAt = Date.now();
+      }
+      if (this._composerFirstSeenAt && Date.now() - this._composerFirstSeenAt >= OPENCODE_COMPOSER_SETTLE_MS) break;
+      if (Date.now() >= giveUpAt) return false;
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+    return true;
+  }
+
   /**
    * Submit one short pane-backed chat prompt only if the empty composer is
    * visible, then verify the exact staged draft again before sending Enter.

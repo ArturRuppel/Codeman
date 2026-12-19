@@ -2379,6 +2379,16 @@ export function registerSessionRoutes(
       return {};
     }
 
+    // A prompt for an agent that is still booting would be dropped silently.
+    if (!duplicate && useMux && inputStr.includes('\r') && inputStr.trim()) {
+      if (!(await session.waitForBootComposer())) {
+        if (tagged) session.forgetInputSeq(clientId as string, seq as number);
+        return reply
+          .code(409)
+          .send(createErrorResponse(ApiErrorCode.CONFLICT, 'The agent is still starting; nothing was sent.'));
+      }
+    }
+
     const paneChatMode = paneChat ?? (openCodeChat ? 'opencode' : undefined);
     if (paneChatMode) {
       // Chat input never falls back to raw terminal keystrokes, even on refusal.
