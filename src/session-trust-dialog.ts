@@ -50,13 +50,14 @@ const TRUST_PHRASES = [
   'trustthisfolder', // 2.x: "1. Yes, I trust this folder"
   'trustthefiles', // older: "Do you trust the files in this folder?"
   'oneyoutrust', // 2.x question: "a project you created or one you trust?"
+  'trustthisrepository', // 2.1.35x, a git repo or a worktree of one: "Trust this repository?"
 ];
 
 /** The dialog's own affordances. Prose that quotes the question will not have these. */
 const CONFIRM_PHRASES = ['entertoconfirm', 'esctocancel', '2.no,exit'];
 
-/** The option that answers yes, compacted. Identical text in both layouts. */
-const YES_OPTION = 'yes,itrustthisfolder';
+/** The options that answer yes, compacted: a plain folder, or (2.1.35x) a git repository. */
+const YES_OPTIONS = ['yes,itrustthisfolder', 'yes,itrustthisrepository'];
 
 /** The option that quits Claude. It is the highlighted DEFAULT since 2.1.252. */
 const NO_OPTION = 'no,exit';
@@ -112,7 +113,7 @@ function selectedTrustOption(compact: string): { at: number; option: 'yes' | 'no
   let selected: { at: number; option: 'yes' | 'no' } | null = null;
   for (let at = compact.indexOf(SELECTION_MARK); at >= 0; at = compact.indexOf(SELECTION_MARK, at + 1)) {
     const after = compact.slice(at + SELECTION_MARK.length).replace(OPTION_NUMBER_PREFIX, '');
-    if (after.startsWith(YES_OPTION)) selected = { at, option: 'yes' };
+    if (YES_OPTIONS.some((y) => after.startsWith(y))) selected = { at, option: 'yes' };
     else if (after.startsWith(NO_OPTION)) selected = { at, option: 'no' };
   }
   return selected;
@@ -134,14 +135,14 @@ function selectedTrustOption(compact: string): { at: number; option: 'yes' | 'no
  */
 export function trustDialogNextKey(text: string): string | null {
   const compact = compactScreenText(text);
-  if (!compact.includes(YES_OPTION)) return null; // no trust option to steer onto
+  if (!YES_OPTIONS.some((y) => compact.includes(y))) return null; // no trust option to steer onto
   const selected = selectedTrustOption(compact);
   if (!selected) return null; // marker missing, or not on an option we recognize
   if (selected.option === 'yes') return TRUST_KEY_CONFIRM;
   // On "No, exit". Which way the trust option lies is read from THIS frame — it
   // sits below in 2.1.252 and above in the numbered layout before it — so the
   // order flipping again costs a repaint, not a killed session.
-  return compact.includes(YES_OPTION, selected.at) ? TRUST_KEY_DOWN : TRUST_KEY_UP;
+  return YES_OPTIONS.some((y) => compact.includes(y, selected.at)) ? TRUST_KEY_DOWN : TRUST_KEY_UP;
 }
 
 /**

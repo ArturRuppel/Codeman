@@ -116,6 +116,38 @@ describe('isTrustDialogScreen', () => {
   });
 });
 
+/**
+ * Claude Code 2.1.353 in a git worktree of a repository it has not been told to trust: the
+ * question names the repository, not the folder. Verbatim `capture-pane -p`, paths shortened.
+ */
+const RENDERED_DIALOG_REPOSITORY = [
+  '────────────────────────────────────────',
+  ' Trust this repository?',
+  ' /tmp/m-trust-repo.C598WZ',
+  ' Opened from /tmp/m-trust-repo.C598WZ-wt',
+  '',
+  ' Files here can run code without asking. Learn more',
+  '',
+  ' ❯ No, exit',
+  '   Yes, I trust this repository',
+  '',
+  ' enter to confirm · esc to cancel',
+].join('\n');
+
+describe('the repository-trust dialog (2.1.35x)', () => {
+  it('is recognised', () => {
+    expect(isTrustDialogScreen(RENDERED_DIALOG_REPOSITORY)).toBe(true);
+  });
+  it('is walked onto "Yes, I trust this repository", never confirmed on "No, exit"', () => {
+    expect(trustDialogNextKey(RENDERED_DIALOG_REPOSITORY)).toBe(TRUST_KEY_DOWN);
+    const onYes = RENDERED_DIALOG_REPOSITORY.replace(' ❯ No, exit', '   No, exit').replace(
+      '   Yes, I trust this repository',
+      ' ❯ Yes, I trust this repository'
+    );
+    expect(trustDialogNextKey(onYes)).toBe(TRUST_KEY_CONFIRM);
+  });
+});
+
 describe('trustDialogNextKey', () => {
   it('confirms straight away when the trust option is already highlighted', () => {
     expect(trustDialogNextKey(RENDERED_DIALOG)).toBe(TRUST_KEY_CONFIRM);
