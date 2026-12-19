@@ -444,9 +444,9 @@
     const wrap = el('div', `msg ${role}${pending ? ' pending' : ''}`);
     if (role === 'user') {
       const b = el('div', 'bubble', m.text || '');
-      wrap.append(b);
+      wrap.append(linkifyPaths(b));
     } else if (role === 'assistant') {
-      wrap.append(renderMarkdown(m.text));
+      wrap.append(linkifyPaths(renderMarkdown(m.text)));
     } else {
       wrap.textContent = m.text || '';
     }
@@ -511,7 +511,7 @@
     const parts = [];
     if (tool.input) parts.push(el('div', 'lbl', 'Input'), el('pre', '', tool.input));
     if (tool.output) parts.push(el('div', 'lbl', 'Output'), el('pre', '', tool.output));
-    body.replaceChildren(...(parts.length ? parts : [el('div', 'lbl', 'No details.')]));
+    body.replaceChildren(...(parts.length ? parts.map(linkifyPaths) : [el('div', 'lbl', 'No details.')]));
   }
 
   // ─── Approvals ──────────────────────────────────────────────
@@ -855,6 +855,8 @@
     ta.placeholder = block || `Message ${agentLabel(s?.mode)}`;
     $('composer').classList.toggle('disabled', !!block);
     $('micBtn').disabled = ta.disabled;
+    $('cmdBtn').hidden = !commandSet(s);
+    $('cmdBtn').disabled = !!block;
     ta.readOnly = state.dictating;
     $('sendBtn').disabled =
       !!block || state.sending || state.dictating || state.uploading.has(state.current) || !ta.value.trim();
@@ -1244,7 +1246,7 @@
     if (!d.open) d.showModal();
   }
   const closeSheet = () => $('actSheet').open && $('actSheet').close();
-  const cancelButton = () => sheetButton('Cancel', 'cancel', closeSheet);
+  const cancelButton = (label = 'Cancel') => sheetButton(label, 'cancel', closeSheet);
 
   function openActions(id) {
     const s = state.sessions.get(id);
@@ -1493,6 +1495,294 @@
     }
   });
 
+  // ─── Files named in the chat ────────────────────────────────
+
+  const FILE_EXT =
+    'png|jpe?g|gif|webp|avif|svg|bmp|mp4|webm|mov|mp3|wav|ogg|m4a|pdf|docx|pptx|md|markdown|txt|log|csv|tsv|json|ya?ml|toml|ini|py|ipynb|js|mjs|cjs|ts|tsx|jsx|rs|go|c|h|cpp|hpp|java|sh|html|css|tex|bib|sql|jl|m';
+  // A path or file name with a known extension, optionally followed by :line[:column].
+  const PATH_RE = new RegExp(
+    String.raw`(?<![\w/.~:@-])((?:~\/|\.{1,2}\/|\/)?(?:[\w.@%+=-]+\/)*[\w@%+=-][\w.@%+=-]*\.(?:${FILE_EXT}))(?::\d+(?::\d+)?)?(?![\w/-])`,
+    'gi'
+  );
+
+  function pathButton(path, label) {
+    const b = el('button', 'path', label);
+    b.type = 'button';
+    b.dataset.path = path;
+    return b;
+  }
+
+  // Make the paths in a rendered message or tool card tappable. Web addresses stay links.
+  function linkifyPaths(root) {
+    for (const a of root.querySelectorAll('a[href]')) {
+      const href = a.getAttribute('href') || '';
+      if (/^([a-z][\w+.-]*:|#|\/\/)/i.test(href)) continue;
+      let path = href.replace(/[?#].*$/, '');
+      try {
+        path = decodeURIComponent(path);
+      } catch {
+        /* keep it as written */
+      }
+      a.replaceWith(pathButton(path.replace(/:\d+(:\d+)?$/, ''), a.textContent));
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const nodes = [];
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.parentElement.closest('a, button')) nodes.push(n);
+    }
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      const parts = [];
+      let end = 0;
+      for (const match of text.matchAll(PATH_RE)) {
+        parts.push(text.slice(end, match.index), pathButton(match[1], match[0]));
+        end = match.index + match[0].length;
+      }
+      if (parts.length) node.replaceWith(...parts, text.slice(end));
+    }
+    return root;
+  }
+
+  const fileKind = (path) => {
+    const ext = path.split('.').pop().toLowerCase();
+    if (/^(png|jpe?g|gif|webp|avif|svg|bmp)$/.test(ext)) return 'image';
+    if (/^(mp4|webm|mov)$/.test(ext)) return 'video';
+    if (/^(mp3|wav|ogg|m4a)$/.test(ext)) return 'audio';
+    if (/^(pdf|docx|pptx)$/.test(ext)) return 'document';
+    return /^(md|markdown)$/.test(ext) ? 'markdown' : 'text';
+  };
+
+  async function openFile(named) {
+    const id = state.current;
+    const s = state.sessions.get(id);
+    if (!s) return;
+    const path = state.home ? named.replace(/^~(?=\/)/, state.home) : named;
+    const base = `/api/sessions/${encodeURIComponent(id)}`;
+    const query = `path=${encodeURIComponent(path)}`;
+    const kind = fileKind(path);
+    const head = sheetHead(baseName(path), named);
+    showSheet(...head, el('p', 'sheet-text', 'Loading…'), cancelButton('Close'));
+    const wanted = $('actBody').firstChild;
+    try {
+      let raw = `${base}/file-raw?${query}`;
+      let preview = `${base}/file-preview?${query}`;
+      let text = null;
+      let truncated = false;
+      try {
+        // Also proves the file is there: a media element only shows a broken icon.
+        const data = await api(`${base}/file-content?${query}&lines=2000`);
+        text = data?.content ?? null;
+        truncated = !!data?.truncated;
+      } catch (err) {
+        // Outside the session's folder (a plot in /tmp): the desktop viewer's way in.
+        if (!/^(\/|~)/.test(path)) throw err;
+        const record = await api(`${base}/attachments`, { method: 'POST', body: { path, notify: false } });
+        raw = record.rawUrl || `${base}/attachments/${record.attachmentId}/raw`;
+        preview = record.previewUrl || raw;
+        if (kind === 'text' || kind === 'markdown') text = await (await fetch(raw)).text();
+      }
+      if ($('actBody').firstChild !== wanted) return;
+      let body;
+      if (kind === 'image') {
+        body = el('img', 'file-media');
+        body.src = raw;
+        body.alt = baseName(path);
+      } else if (kind === 'video' || kind === 'audio') {
+        body = el(kind, 'file-media');
+        body.src = raw;
+        body.controls = true;
+        body.playsInline = true;
+      } else if (kind === 'document') {
+        // iOS shows only the first page of a framed PDF, so it opens on its own.
+        body = el('p', 'sheet-text', 'Open it to read every page.');
+      } else if (text === null) {
+        body = el('p', 'sheet-text', 'This file has no text to show.');
+      } else {
+        body = kind === 'markdown' ? renderMarkdown(text) : el('pre', 'file-text', text);
+      }
+      const open = el('a', 'act', 'Open on its own');
+      open.href = kind === 'document' && !path.toLowerCase().endsWith('.pdf') ? preview : raw;
+      open.target = '_blank';
+      open.rel = 'noopener';
+      const extra = truncated ? [el('p', 'sheet-sub', 'Only the first 2000 lines are shown.')] : [];
+      showSheet(...head, body, ...extra, open, cancelButton('Close'));
+    } catch (err) {
+      if ($('actBody').firstChild !== wanted) return;
+      const why = /not found|404/i.test(err.message) ? 'No such file in this session’s folder.' : err.message;
+      showSheet(...head, el('p', 'sheet-text', why), cancelButton('Close'));
+    }
+  }
+
+  // ─── Commands ───────────────────────────────────────────────
+
+  const MODE_KEY = { label: 'Switch mode (Shift+Tab)', key: '\x1b[Z' };
+  const COMMANDS = {
+    claude: [MODE_KEY, { send: '/compact' }, { send: '/context' }, { send: '/clear', confirm: true }],
+    codex: [MODE_KEY, { send: '/compact' }, { send: '/status' }, { send: '/diff' }, { send: '/new', confirm: true }],
+    opencode: [
+      { label: 'Switch agent: plan / build (Tab)', key: '\t' },
+      { send: '/compact' },
+      { send: '/undo' },
+      { send: '/redo' },
+      { send: '/new', confirm: true },
+    ],
+  };
+  const commandSet = (s) => COMMANDS[planSource(s) === 'codex' ? 'codex' : s?.mode] || null;
+
+  async function sendKeys(id, input, useMux) {
+    await api(`/api/sessions/${encodeURIComponent(id)}/input`, { method: 'POST', body: { input, useMux } });
+  }
+
+  async function runCommand(id, command) {
+    closeSheet();
+    const block = composeBlock(state.sessions.get(id));
+    if (block) return toast(block);
+    try {
+      if (command.key) {
+        await sendKeys(id, command.key, false);
+        // The CLI redraws its footer; say what it shows now.
+        await new Promise((r) => setTimeout(r, 800));
+        await loadScreen();
+        const tail = state.screenText.split('\n').slice(-6).join('\n');
+        const mode = /(plan mode|accept edits|auto mode|bypass permissions) on/i.exec(tail);
+        toast(mode ? `Now: ${mode[1]}` : 'Mode switched');
+      } else {
+        await sendKeys(id, `${command.send}\r`, true);
+        toast(`Sent ${command.send}`);
+        setTimeout(reloadChat, 1500);
+      }
+    } catch (e) {
+      toast(`Not sent: ${e.message}`);
+    }
+  }
+
+  async function openCommands() {
+    const id = state.current;
+    const s = state.sessions.get(id);
+    const set = commandSet(s);
+    if (!set) return;
+    const list = el('div', 'act-list');
+    for (const command of set) {
+      list.append(
+        sheetButton(command.label || command.send, '', () => {
+          if (!command.confirm) return runCommand(id, command);
+          showSheet(
+            ...sheetHead(`Run ${command.send}?`, 'This starts a fresh conversation in this session.'),
+            sheetButton(`Run ${command.send}`, 'danger', () => runCommand(id, command)),
+            cancelButton()
+          );
+        })
+      );
+    }
+    showSheet(...sheetHead('Commands'), list, cancelButton());
+    let own = [];
+    try {
+      own = (await api(`/api/mobile/sessions/${encodeURIComponent(id)}/commands`))?.commands || [];
+    } catch {
+      /* the built-ins still work */
+    }
+    if (!own.length || !list.isConnected) return;
+    const yours = el('div', 'act-list');
+    for (const c of own) {
+      // Into the box, not sent: most of these take arguments.
+      yours.append(
+        sheetButton(`/${c.name}`, '', () => {
+          closeSheet();
+          if (state.current !== id) return;
+          const ta = $('input');
+          ta.value = `/${c.name} ${ta.value}`;
+          autosize();
+          syncComposer();
+          ta.focus();
+        })
+      );
+    }
+    list.after(el('p', 'field-label', 'Your commands and skills'), yours);
+  }
+
+  // ─── Notifications ──────────────────────────────────────────
+
+  const NOTIFY_KEY = 'm:notify';
+  // One banner per finished turn or request; the later "waiting for input" repeat is off.
+  const NOTIFY_PREFS = { 'hook:idle_prompt': false, 'session:idle': true };
+  const canNotify = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  let worker = null;
+
+  const vapidBytes = (key) => Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+  function showNotifyState(on) {
+    const btn = $('notifyBtn');
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', String(on));
+  }
+
+  async function saveSubscription(sub) {
+    const { endpoint, keys } = sub.toJSON();
+    const data = await api('/api/push/subscribe', {
+      method: 'POST',
+      body: { endpoint, keys, userAgent: navigator.userAgent.slice(0, 500), pushPreferences: NOTIFY_PREFS },
+    });
+    localStorage.setItem(NOTIFY_KEY, data.id);
+  }
+
+  async function initNotifications() {
+    if (!canNotify()) return;
+    navigator.serviceWorker.addEventListener('message', (ev) => {
+      if (ev.data?.type === 'notification-click' && ev.data.sessionId) go(`#/s/${ev.data.sessionId}`);
+    });
+    try {
+      worker = await navigator.serviceWorker.register('/sw.js', { scope: '/m/' });
+      const sub = await worker.pushManager.getSubscription();
+      if (!sub || !localStorage.getItem(NOTIFY_KEY)) return;
+      // Again on each load: the server drops a subscription the push service has refused.
+      await saveSubscription(sub);
+      showNotifyState(true);
+    } catch {
+      /* no worker here (plain http): the button says why */
+    }
+  }
+
+  async function toggleNotifications() {
+    if (!canNotify() || !worker) {
+      toast(
+        /iP(hone|ad|od)|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1
+          ? 'First add this page to your Home Screen (Share menu), then open it from there.'
+          : 'This browser cannot receive notifications here.'
+      );
+      return;
+    }
+    const btn = $('notifyBtn');
+    btn.disabled = true;
+    try {
+      if (btn.classList.contains('on')) {
+        await (await worker.pushManager.getSubscription())?.unsubscribe();
+        const saved = localStorage.getItem(NOTIFY_KEY);
+        localStorage.removeItem(NOTIFY_KEY);
+        showNotifyState(false);
+        if (saved) await api(`/api/push/subscribe/${encodeURIComponent(saved)}`, { method: 'DELETE' }).catch(() => {});
+        toast('Notifications off');
+      } else {
+        // First, while the tap still counts as the user's gesture.
+        if ((await Notification.requestPermission()) !== 'granted') {
+          toast('Notifications are blocked for this app in the device settings.');
+          return;
+        }
+        const { publicKey } = await api('/api/push/vapid-key');
+        const sub = await worker.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: vapidBytes(publicKey),
+        });
+        await saveSubscription(sub);
+        showNotifyState(true);
+        toast('Notifications on');
+      }
+    } catch (e) {
+      toast(`Notifications failed: ${e.message}`);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   // ─── Routing and layout ─────────────────────────────────────
 
   function go(hash) {
@@ -1550,6 +1840,15 @@
     });
     $('stopBtn').addEventListener('click', stop);
     $('micBtn').addEventListener('click', toggleDictation);
+    $('cmdBtn').addEventListener('click', openCommands);
+    $('notifyBtn').addEventListener('click', toggleNotifications);
+    for (const id of ['threadInner', 'actBody']) {
+      $(id).addEventListener('click', (ev) => {
+        const path = ev.target.closest('.path')?.dataset.path;
+        if (path) openFile(path);
+      });
+    }
+    initNotifications();
     document.addEventListener('visibilitychange', () => document.hidden && endDictation());
     initDictation();
     const ta = $('input');

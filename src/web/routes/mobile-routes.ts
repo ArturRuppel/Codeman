@@ -5,10 +5,13 @@
  * - `GET  /api/mobile/sessions/:id/screen` — the visible pane as plain text.
  * - `POST /api/mobile/sessions/:id/restart` — relaunch an exited agent in its pane.
  *
+ * - `GET  /api/mobile/sessions/:id/commands` — the user's own slash commands and skills.
+ *
  * The page itself (`/m/`) is served by server.ts beside the other HTML routes.
  */
 
 import type { FastifyInstance } from 'fastify';
+import { listSlashCommands } from '../mobile-commands.js';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
 import { enabledClis, listClis } from '../../config/cli-registry/registry.js';
 import { mobileModelInfo } from '../mobile-models.js';
@@ -57,6 +60,16 @@ export function registerMobileRoutes(
     return {
       success: true,
       data: { text: text ?? '', exited: !!session.paneExit, contextReport: session.contextReport },
+    };
+  });
+
+  app.get('/api/mobile/sessions/:id/commands', async (req) => {
+    const { id } = req.params as { id: string };
+    const session = findSessionOrFail(ctx, id, req);
+    const local = !session.remote && !session.isAdopted;
+    return {
+      success: true,
+      data: { commands: local ? await listSlashCommands(session.mode, session.workingDir) : [] },
     };
   });
 

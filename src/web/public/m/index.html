@@ -29,6 +29,17 @@
         <header class="bar">
           <h1 class="bar-title">Agents</h1>
           <span class="conn" id="conn" title="Live updates" aria-label="Live updates"></span>
+          <button
+            class="icon-btn notify-btn"
+            id="notifyBtn"
+            aria-label="Notifications"
+            title="Notifications"
+            aria-pressed="false"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 9a6 6 0 0 1 12 0c0 5 2 7 2 7H4s2-2 2-7M10 20a2 2 0 0 0 4 0" />
+            </svg>
+          </button>
           <button class="icon-btn" id="newBtn" aria-label="New chat" title="New chat">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
           </button>
@@ -78,6 +89,7 @@
           <div class="approval" id="approval" hidden></div>
           <div class="status-line" id="statusLine" hidden></div>
           <form class="composer" id="composer">
+            <button type="button" class="round-btn cmd-btn" id="cmdBtn" aria-label="Commands" hidden>/</button>
             <textarea id="input" rows="1" placeholder="Message" enterkeyhint="send" autocomplete="off"></textarea>
             <button
               type="button"

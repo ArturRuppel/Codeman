@@ -27,10 +27,11 @@ import type { RalphStatusBlock, CircuitBreakerStatus } from '../types.js';
 import { SseEvent } from './sse-events.js';
 import { getLifecycleLog } from '../session-lifecycle-log.js';
 import { fileStreamManager } from '../file-stream-manager.js';
-import { sessionWaits } from './session-wait-registry.js';
+import { sessionWaits, hooksAvailableForMode, sessionHookOptions } from './session-wait-registry.js';
 import { approvalInbox } from './approval-inbox.js';
 import { raiseScreenBlocked, clearScreenBlocked } from './screen-blocked.js';
 import { composeAutoSessionName, deriveAutoSessionName } from '../session-auto-name.js';
+import { getCli } from '../config/cli-registry/registry.js';
 import { MAX_SESSION_NAME_LENGTH } from '../config/terminal-limits.js';
 
 /** Stored listener references for session cleanup (prevents memory leaks) */
@@ -105,7 +106,10 @@ interface SessionListenerDeps {
  * Creates all session listener handlers, capturing dependencies via closure.
  * Call `attachSessionListeners()` after to wire them to the session.
  */
+const FINISHED_TURN_MIN_MS = 8_000;
+
 export function createSessionListeners(session: Session, deps: SessionListenerDeps): SessionListenerRefs {
+  let workingSince: number | undefined;
   /** The Approvals Inbox item the session's last screen-read dialog opened (see blockedChanged). */
   let screenBlockedItemId: string | null = null;
   return {
@@ -234,6 +238,7 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
 
     /** Broadcasts `session:working` — Claude started processing */
     working: () => {
+      workingSince ??= Date.now();
       sessionWaits.notifySignal(session.id, 'working');
       // An idle-prompt inbox item means "composer is waiting"; any working
       // transition means input arrived, so the item is moot. ONLY the idle
@@ -271,6 +276,18 @@ export function createSessionListeners(session: Session, deps: SessionListenerDe
     /** Broadcasts `session:idle` — Claude finished processing, waiting for input */
     idle: () => {
       sessionWaits.notifySignal(session.id, 'idle');
+      // Claude reports a finished turn through its Stop hook; the others only go quiet.
+      // A short burst of work is a repaint or a command, not a turn worth a notification.
+      if (
+        workingSince !== undefined &&
+        Date.now() - workingSince >= FINISHED_TURN_MIN_MS &&
+        getCli(session.mode)?.kind === 'agent' &&
+        !session.keepAliveTurnActive &&
+        !hooksAvailableForMode(session.mode, sessionHookOptions(session))
+      ) {
+        deps.sendPushNotifications(SseEvent.SessionIdle, { sessionId: session.id, sessionName: session.name });
+      }
+      workingSince = undefined;
       deps.broadcast(SseEvent.SessionIdle, { id: session.id, ...(session.keepAliveTurnActive && { keepAlive: true }) });
       deps.broadcastSessionStateDebounced(session.id);
       deps.keepWarmSchedule?.(session.id);

@@ -1061,3 +1061,59 @@ svg {
   border-radius: 14px;
   background: var(--bg);
 }
+
+/* Files named in the chat, commands, notifications */
+.path {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  overflow-wrap: anywhere;
+  text-align: left;
+  cursor: pointer;
+}
+.bubble .path {
+  color: inherit;
+}
+.file-media {
+  display: block;
+  max-width: 100%;
+  max-height: 65vh;
+  margin: 0 auto;
+}
+.file-text {
+  max-height: 60vh;
+  overflow: auto;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sheet-body a.act {
+  display: block;
+  text-align: center;
+  text-decoration: none;
+}
+.composer textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmd-btn {
+  width: 26px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 20px;
+}
+.cmd-btn:disabled {
+  opacity: 0.4;
+}
+.notify-btn.on svg {
+  fill: currentColor;
+}
+.notify-btn.on {
+  color: var(--accent);
+}

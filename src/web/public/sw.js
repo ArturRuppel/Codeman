@@ -35,6 +35,7 @@ const CACHE_NAME = `codeman-${BUILD_ID}`;
 // the mount instead of escaping to the origin root.
 const SW_BASE = self.location.pathname.replace(/\/sw\.js$/, '');
 const B = (p) => (p && p[0] === '/' ? SW_BASE + p : p);
+const PHONE = !!self.registration?.scope.endsWith('/m/');
 
 // Content-hashed assets. scripts/build.mjs rewrites this declaration with the
 // filenames it actually emitted; dev has no hashing, so the empty literal below
@@ -142,13 +143,15 @@ self.addEventListener('push', (event) => {
   }
 
   const { title, hostTitle, body, tag, sessionId, approvalId, urgency, actions } = payload;
+  const chatUrl = sessionId ? B(`/m/#/s/${sessionId}`) : B('/m/');
 
   const options = {
     body: body || '',
     tag: tag || 'codeman-default',
     icon: B('/icon-192.png'),
     badge: B('/icon-192.png'),
-    data: { sessionId, approvalId, url: sessionId ? B(`/?session=${sessionId}`) : B('/') },
+    // The phone page registers its own worker (scope <base>/m/) and opens its own chat.
+    data: { sessionId, approvalId, url: PHONE ? chatUrl : sessionId ? B(`/?session=${sessionId}`) : B('/') },
     renotify: true,
     requireInteraction: urgency === 'critical',
   };
@@ -203,7 +206,8 @@ function openOrFocus(sessionId, action, approvalId, targetUrl) {
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
     // Try to find an existing Codeman tab
     for (const client of clients) {
-      if (client.url.includes(self.location.origin)) {
+      // A phone notification must not be handed to a desktop tab.
+      if (client.url.includes(self.location.origin) && (!PHONE || client.url.startsWith(self.registration.scope))) {
         client.postMessage({
           type: 'notification-click',
           sessionId,

@@ -159,4 +159,28 @@ describe('session listener wiring', () => {
     expect(session.name).toBe('人工命名');
     expect(deps.persistSessionState).not.toHaveBeenCalled();
   });
+
+  it('pushes a finished turn for an agent without a Stop hook, not for a short burst or Claude', () => {
+    vi.useFakeTimers();
+    const run = (mode: 'codex' | 'claude' | 'shell', seconds: number) => {
+      const session = new Session({ id: `wiring-push-${mode}-${seconds}`, workingDir: '/tmp', mode });
+      const sendPushNotifications = vi.fn();
+      const deps = {
+        sendPushNotifications,
+        broadcast: vi.fn(),
+        broadcastSessionStateDebounced: vi.fn(),
+        getRunSummaryTracker: () => undefined,
+      } as unknown as Parameters<typeof createSessionListeners>[1];
+      const listeners = createSessionListeners(session, deps);
+      listeners.working();
+      vi.advanceTimersByTime(seconds * 1000);
+      listeners.idle();
+      return sendPushNotifications.mock.calls.map((c) => c[0]);
+    };
+    expect(run('codex', 20)).toEqual([SseEvent.SessionIdle]);
+    expect(run('codex', 2)).toEqual([]);
+    expect(run('claude', 20)).toEqual([]);
+    expect(run('shell', 20)).toEqual([]);
+    vi.useRealTimers();
+  });
 });

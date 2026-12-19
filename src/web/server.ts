@@ -3272,8 +3272,11 @@ export class WebServer extends EventEmitter {
   /** Map SSE event names to push notification payloads */
   private static readonly PUSH_EVENT_MAP: Record<
     string,
-    { title: string; urgency: string; actions?: Array<{ action: string; title: string }> }
+    // pushOnly: not for the webhook or Discord channels. optIn: only for devices that asked.
+    { title: string; urgency: string; actions?: Array<{ action: string; title: string }>; pushOnly?: boolean; optIn?: boolean }
   > = {
+    // A finished turn of an agent with no Stop hook (session-listener-wiring.ts).
+    [SseEvent.SessionIdle]: { title: 'Response Complete', urgency: 'info', pushOnly: true, optIn: true },
     [SseEvent.HookPermissionPrompt]: {
       title: 'Permission Required',
       urgency: 'critical',
@@ -3309,6 +3312,7 @@ export class WebServer extends EventEmitter {
     // Webhook channel (ntfy / Slack / Discord / generic): independent of Web Push, so it runs BEFORE
     // the "no subscriptions" return below, which is exactly the headless-server case it exists for.
     // Fire-and-forget; WebhookNotifier dedupes, caps what is in flight and never throws.
+    if (!template.pushOnly) {
     void this.webhookNotifier
       .notify({
         event,
@@ -3341,6 +3345,7 @@ export class WebServer extends EventEmitter {
         host: this.windowTitle,
       })
       .catch(() => undefined);
+    }
 
     const subscriptions = this.pushStore.getAll();
     if (subscriptions.length === 0) return;
@@ -3358,7 +3363,7 @@ export class WebServer extends EventEmitter {
     }
 
     const vapidKeys = this.pushStore.getVapidKeys();
-    webpush.setVapidDetails('mailto:codeman@localhost', vapidKeys.publicKey, vapidKeys.privateKey);
+    webpush.setVapidDetails('https://github.com/Ark0N/Codeman', vapidKeys.publicKey, vapidKeys.privateKey);
 
     // Multi-user: a session-scoped push (all PUSH_EVENT_MAP events carry a sessionId)
     // must reach only the owner's devices (+ admins) — the body embeds the session
@@ -3390,6 +3395,7 @@ export class WebServer extends EventEmitter {
     for (const sub of subscriptions) {
       // Check per-subscription preferences
       if (sub.pushPreferences[event] === false) continue;
+      if (template.optIn && sub.pushPreferences[event] !== true) continue;
 
       // Multi-user recipient scoping: admins receive all; a session-scoped event
       // reaches only subscriptions owned by the session owner (fail closed if the
@@ -3414,10 +3420,12 @@ export class WebServer extends EventEmitter {
         keys: sub.keys,
       };
 
-      webpush.sendNotification(pushSub, payload).catch((err: { statusCode?: number }) => {
+      webpush.sendNotification(pushSub, payload).catch((err: { statusCode?: number; body?: string }) => {
         // Auto-remove expired/invalid subscriptions
         if (err.statusCode === 410 || err.statusCode === 404) {
           this.pushStore.removeByEndpoint(sub.endpoint);
+        } else {
+          console.warn(`[push] delivery failed (${err.statusCode ?? 'network'}): ${String(err.body ?? '').slice(0, 200)}`);
         }
       });
     }
