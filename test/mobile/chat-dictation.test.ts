@@ -24,6 +24,8 @@ it('writes dictated words into the draft of the chat they were spoken into', asy
   await page.route('**/api/voice/status', (route) => route.fulfill({ json: { data: { available: true } } }));
   await page.goto(`http://localhost:${server.boundPort}/m/#/s/one`, { waitUntil: 'domcontentloaded' });
   await page.locator('#micBtn').waitFor();
+  // A pause to think must not end the recording.
+  expect(await page.evaluate('VoiceInput.getSilenceTimeoutMs(ClaudeVoiceProvider.SILENCE_MS)')).toBe(60_000);
   // Stand in for the microphone and the transcription socket.
   await page.evaluate(`
     ClaudeVoiceProvider.start = (opts) => { window.voice = opts; };

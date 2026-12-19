@@ -913,6 +913,9 @@
   }
 
   async function initDictation() {
+    // Stopping to think must not end a recording; the desktop's 6 s is too eager here.
+    // A silence limit chosen in the desktop's voice settings still wins.
+    ClaudeVoiceProvider.SILENCE_MS = 60_000;
     try {
       const status = await api('/api/voice/status');
       $('micBtn').hidden = !status?.available;
