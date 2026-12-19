@@ -248,6 +248,8 @@
 
   const planSource = (s) => state.config.agents.find((a) => a.id === s?.mode)?.planSource;
 
+  const compact = (n) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${n}`);
+
   function usageReadings() {
     const s = state.sessions.get(state.current);
     const source = planSource(s);
@@ -256,12 +258,16 @@
     const readings = [
       { label: '5h plan', ...plan?.fiveHour },
       { label: '7d plan', ...plan?.sevenDay },
-    ].filter(({ usedPercentage, resetAt }) => Number.isFinite(usedPercentage) && (!resetAt || resetAt > Date.now()));
+    ]
+      .filter(({ usedPercentage, resetAt }) => Number.isFinite(usedPercentage) && (!resetAt || resetAt > Date.now()))
+      // The header says "5h 7%"; the sheet keeps the full wording.
+      .map((r) => ({ ...r, tag: r.label.split(' ')[0], short: Math.round(r.usedPercentage) + '%' }));
     if (Number.isSafeInteger(tokens) && tokens >= 0) {
       const known = Number.isSafeInteger(windowSize) && windowSize > 0;
       const used = tokens.toLocaleString();
       readings.unshift({
         label: 'Context',
+        short: compact(tokens) + (known ? '/' + compact(windowSize) : ' tokens'),
         value: known ? used + ' / ' + windowSize.toLocaleString() + ' tokens' : used + ' tokens',
         usedPercentage: known ? (100 * tokens) / windowSize : null,
       });
@@ -277,15 +283,17 @@
     bar.dataset.readings = sig;
     bar.hidden = !readings.length;
     bar.replaceChildren(
-      ...readings.map(({ label, value, usedPercentage }) => {
+      ...readings.map(({ tag, short, usedPercentage }) => {
         const pct = Math.round(Math.max(0, Math.min(100, usedPercentage)));
-        const item = el('span', value ? 'usage-item usage-context' : 'usage-item');
-        item.append(el('span', '', label), el('strong', '', value ?? pct + '%'));
-        if (usedPercentage === null) return item;
+        const level = pct >= 85 ? 'high' : pct >= 60 ? 'warn' : 'ok';
+        const item = el('span', `usage-item ${level}`);
+        if (tag) item.append(el('span', '', `${tag} `));
+        item.append(el('strong', '', short));
+        // The context is also a line along the bottom of the header.
+        if (tag || usedPercentage === null) return item;
         const track = el('span', 'usage-track');
         const fill = el('i');
         fill.style.width = pct + '%';
-        fill.style.background = pct >= 85 ? 'var(--danger)' : pct >= 60 ? 'var(--warn)' : 'var(--ok)';
         track.append(fill);
         item.append(track);
         return item;
@@ -315,10 +323,9 @@
       return;
     }
     $('chatName').textContent = s.name || baseName(s.workingDir);
-    const bits = [agentLabel(s.mode)];
     const model = typeof s.displayModel === 'string' ? s.displayModel : s.displayModel?.model;
-    if (model) bits.push(model);
-    bits.push(baseName(s.workingDir));
+    // The model says enough about the agent; the message box names it too.
+    const bits = [model || agentLabel(s.mode), baseName(s.workingDir)];
     $('chatSub').textContent = bits.join(' · ');
     $('termLink').href = `/session/${encodeURIComponent(s.id)}`;
     renderStatus();
@@ -1803,7 +1810,17 @@
   }
 
   // iOS Safari shrinks only the visual viewport under the keyboard: size the app to it.
+  // A Home Screen app on iOS can report a viewport short by the status bar, which left a
+  // gap under the message box. There, believe it only while typing (the keyboard).
+  const standalone = () => navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  const typing = () => !!document.activeElement?.matches('textarea, input, select');
+
   function fitViewport() {
+    if (standalone() && !typing()) {
+      document.documentElement.style.removeProperty('--app-h');
+      $('app').style.top = '0px';
+      return;
+    }
     const vv = window.visualViewport;
     const h = vv ? vv.height : window.innerHeight;
     document.documentElement.style.setProperty('--app-h', `${Math.round(h)}px`);
@@ -1813,9 +1830,13 @@
   async function init() {
     window.visualViewport?.addEventListener('resize', fitViewport);
     window.visualViewport?.addEventListener('scroll', fitViewport);
+    document.addEventListener('focusin', fitViewport);
+    // After the focus has moved on, so that going from one field to another does not jump.
+    document.addEventListener('focusout', () => setTimeout(fitViewport, 50));
     fitViewport();
 
-    $('usage').addEventListener('click', showUsage);
+    // The whole title block, so the small line need not be hit.
+    document.querySelector('.chat-title').addEventListener('click', () => !$('usage').hidden && showUsage());
     $('newBtn').addEventListener('click', openNew);
     $('newForm').addEventListener('submit', (ev) => {
       if (ev.submitter?.value === 'cancel') return;

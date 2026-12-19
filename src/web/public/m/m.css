@@ -351,21 +351,24 @@ svg {
 
 /* Chat */
 .chat-bar {
+  position: relative;
   padding-left: 4px;
 }
 .chat-title {
   flex: 1;
   min-width: 0;
-  padding-left: 4px;
+  padding: 6px 0 7px 4px;
 }
 .chat-name {
   font-weight: 650;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .chat-sub {
-  font-size: 13px;
+  font-size: 12px;
+  line-height: 1.35;
   color: var(--muted);
   white-space: nowrap;
   overflow: hidden;
@@ -374,41 +377,32 @@ svg {
 .usage {
   display: flex;
   flex-wrap: wrap;
-  flex: none;
-  gap: 6px 14px;
+  gap: 0 10px;
+  max-width: 100%;
+  padding: 0;
   border: 0;
+  background: none;
   text-align: left;
-  padding: 6px 14px 8px;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
   color: var(--muted);
   font-size: 12px;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
-.chat-pane:not(.has-chat) .usage {
+.usage[hidden] {
   display: none;
 }
 .usage-item {
-  flex: 1;
-  max-width: 180px;
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 3px;
   white-space: nowrap;
-}
-.usage-context {
-  flex: 2 0 auto;
-  max-width: 320px;
-}
-@media (max-width: 480px) {
-  .usage-context {
-    flex-basis: 100%;
-    max-width: none;
-  }
 }
 .usage-item strong {
   color: var(--text);
   font-weight: 600;
+}
+.usage-item.warn strong {
+  color: var(--warn);
+}
+.usage-item.high strong {
+  color: var(--danger);
 }
 .usage-reset {
   display: block;
@@ -416,16 +410,23 @@ svg {
   color: var(--muted);
 }
 .usage-track {
-  grid-column: 1 / -1;
-  height: 4px;
-  border-radius: 4px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
   background: var(--line);
-  overflow: hidden;
 }
 .usage-track i {
   display: block;
   height: 100%;
-  border-radius: inherit;
+  background: var(--ok);
+}
+.usage-item.warn i {
+  background: var(--warn);
+}
+.usage-item.high i {
+  background: var(--danger);
 }
 .thread {
   flex: 1;
@@ -1118,4 +1119,11 @@ svg {
 }
 .notify-btn.on {
   color: var(--accent);
+}
+
+/* The whole screen, not the shorter "dynamic" height iOS reports to a Home Screen app. */
+@media (display-mode: standalone) {
+  .app {
+    height: var(--app-h, 100vh);
+  }
 }

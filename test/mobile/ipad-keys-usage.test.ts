@@ -95,22 +95,23 @@ it('matches context and live account usage to the open chat and omits expired li
   });
   await page.goto(url + '/m/#/s/claude', { waitUntil: 'domcontentloaded' });
   const meters = page.locator('#usage strong');
-  await expect.poll(() => meters.allTextContents()).toEqual(['62,013 / 200,000 tokens']);
+  await expect.poll(() => meters.allTextContents()).toEqual(['62k/200k']);
   await page.evaluate(`window.events.dispatchEvent(new MessageEvent('init', {data: JSON.stringify({planUsage: {
     fiveHour: {usedPercentage: 0}, sevenDay: {usedPercentage: 80, resetAt: 1}, codex: {sevenDay: {usedPercentage: 95, resetAt: Date.now() + 60000}}
   }})}))`);
-  await expect.poll(() => meters.allTextContents()).toEqual(['62,013 / 200,000 tokens', '0%']);
+  await expect.poll(() => meters.allTextContents()).toEqual(['62k/200k', '0%']);
   await page.evaluate(() => (location.hash = '#/s/codex'));
-  await expect.poll(() => meters.allTextContents()).toEqual(['187,200 / 260,000 tokens', '95%']);
+  await expect.poll(() => meters.allTextContents()).toEqual(['187k/260k', '95%']);
   release();
   await expect
     .poll(() =>
       page.locator('#usage').evaluate((bar) => ({
         overflow: bar.scrollWidth - bar.clientWidth,
-        right: Math.round(bar.getBoundingClientRect().right),
+        // Inside the title column, left of the header buttons.
+        clear: bar.getBoundingClientRect().right <= document.getElementById('moreBtn')!.getBoundingClientRect().left,
       }))
     )
-    .toEqual({ overflow: 0, right: 320 });
+    .toEqual({ overflow: 0, clear: true });
   await page.click('#usage');
   expect(await page.textContent('#actBody')).toContain('187,200 / 260,000 tokens');
   expect(await page.textContent('#actBody')).toContain('Resets');
@@ -118,9 +119,9 @@ it('matches context and live account usage to the open chat and omits expired li
   await page.evaluate(
     `window.events.dispatchEvent(new MessageEvent('session:statusTelemetry', {data: '{"codex":{"fiveHour":{"usedPercentage":42}}}'}))`
   );
-  expect(await meters.allTextContents()).toEqual(['187,200 / 260,000 tokens', '42%']);
+  expect(await meters.allTextContents()).toEqual(['187k/260k', '42%']);
   tokens = 188211;
   await page.evaluate(`window.events.dispatchEvent(new MessageEvent('session:idle', {data: '{"id":"codex"}'}))`);
-  await expect.poll(() => meters.allTextContents()).toEqual(['188,211 / 260,000 tokens', '42%']);
+  await expect.poll(() => meters.allTextContents()).toEqual(['188k/260k', '42%']);
   await page.close();
 });
