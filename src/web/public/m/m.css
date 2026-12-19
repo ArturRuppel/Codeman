@@ -698,6 +698,20 @@ svg {
   color: var(--muted);
   cursor: default;
 }
+.mic-btn {
+  background: transparent;
+  color: var(--muted);
+}
+.mic-btn.recording {
+  background: var(--danger);
+  color: #fff;
+  animation: mic-pulse 1.4s ease-in-out infinite;
+}
+@keyframes mic-pulse {
+  50% {
+    opacity: 0.65;
+  }
+}
 .stop-btn {
   background: var(--text);
   color: var(--bg);

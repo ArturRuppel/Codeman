@@ -38,6 +38,7 @@
     toolCache: new Map(),
     drafts: new Map(),
     uploading: new Set(),
+    dictating: false,
     clientId: `m-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`,
     seq: 0,
     sending: false,
@@ -209,6 +210,8 @@
 
   function openChat(id) {
     const s = state.sessions.get(id);
+    // What is on screen stays with the chat it was spoken into.
+    if (state.current !== id) endDictation();
     if (state.current && state.current !== id) state.drafts.set(state.current, $('input').value);
     state.current = id;
     state.chat = null;
@@ -851,7 +854,71 @@
     ta.disabled = !!block && !block.startsWith('Answer');
     ta.placeholder = block || `Message ${agentLabel(s?.mode)}`;
     $('composer').classList.toggle('disabled', !!block);
-    $('sendBtn').disabled = !!block || state.sending || state.uploading.has(state.current) || !ta.value.trim();
+    $('micBtn').disabled = ta.disabled;
+    ta.readOnly = state.dictating;
+    $('sendBtn').disabled =
+      !!block || state.sending || state.dictating || state.uploading.has(state.current) || !ta.value.trim();
+  }
+
+  // Dictation through the server's Claude login (voice-input.js): the words appear in the
+  // message box at the cursor, to be checked before sending.
+  function endDictation() {
+    if (!state.dictating) return;
+    state.dictating = false;
+    ClaudeVoiceProvider._cleanup();
+    $('micBtn').classList.remove('recording');
+    $('micBtn').setAttribute('aria-pressed', 'false');
+    syncComposer();
+  }
+
+  function toggleDictation() {
+    // The last words arrive after the stop, so the recording ends in onEnd.
+    if (state.dictating) return ClaudeVoiceProvider.stop();
+    const ta = $('input');
+    if (ta.disabled || state.uploading.has(state.current)) return;
+    const before = ta.value.slice(0, ta.selectionStart);
+    const after = ta.value.slice(ta.selectionEnd);
+    let spoken = '';
+    const show = (interim) => {
+      const words = [spoken, interim].filter(Boolean).join(' ');
+      const head = before + (words && /\S$/.test(before) ? ' ' : '') + words;
+      ta.value = head + (words && /^\S/.test(after) ? ' ' : '') + after;
+      ta.setSelectionRange(head.length, head.length);
+      autosize();
+      ta.scrollTop = ta.scrollHeight;
+    };
+    state.dictating = true;
+    $('micBtn').classList.add('recording');
+    $('micBtn').setAttribute('aria-pressed', 'true');
+    ta.blur();
+    syncComposer();
+    const config = VoiceInput._getDeepgramConfig();
+    ClaudeVoiceProvider.start({
+      language: config.language || 'en-US',
+      keyterms: (config.keyterms || DEFAULT_VOICE_KEYTERMS)
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean),
+      onResult: (text, isFinal) => {
+        if (!isFinal) return show(text);
+        spoken = [spoken, text].filter(Boolean).join(' ');
+        show('');
+      },
+      onError: (message) => {
+        toast(message);
+        endDictation();
+      },
+      onEnd: endDictation,
+    });
+  }
+
+  async function initDictation() {
+    try {
+      const status = await api('/api/voice/status');
+      $('micBtn').hidden = !status?.available;
+    } catch {
+      /* no dictation on this server */
+    }
   }
 
   async function pasteImages(ev) {
@@ -909,7 +976,7 @@
     const ta = $('input');
     const draft = ta.value;
     const text = draft.replace(/\r\n?/g, '\n').trimEnd();
-    if (!text.trim() || state.sending || state.uploading.has(id)) return;
+    if (!text.trim() || state.sending || state.dictating || state.uploading.has(id)) return;
     const block = composeBlock(s);
     if (block) {
       toast(block);
@@ -1479,6 +1546,9 @@
       send();
     });
     $('stopBtn').addEventListener('click', stop);
+    $('micBtn').addEventListener('click', toggleDictation);
+    document.addEventListener('visibilitychange', () => document.hidden && endDictation());
+    initDictation();
     const ta = $('input');
     ta.addEventListener('paste', pasteImages);
     ta.addEventListener('input', () => {

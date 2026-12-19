@@ -448,9 +448,11 @@ const ClaudeVoiceProvider = {
    * file together**, or the browser keeps serving the old worklet.
    */
   _workletUrl() {
-    const src = document.querySelector('script[src*="voice-input.js"]')?.getAttribute('src') || '';
-    const q = src.indexOf('?');
-    return 'voice-pcm-worklet.js' + (q === -1 ? '' : src.slice(q));
+    // The build hashes the file name, and /m/ loads it by absolute path: the
+    // worklet sits beside the script, not beside the page.
+    const src = document.querySelector('script[src*="voice-input"]')?.getAttribute('src') || '';
+    const [path, query] = src.split('?');
+    return path.slice(0, path.lastIndexOf('/') + 1) + 'voice-pcm-worklet.js' + (query ? '?' + query : '');
   },
 
   /** Float32 [-1,1] at any rate -> Int16 PCM at 16 kHz (nearest-neighbour decimation). */
