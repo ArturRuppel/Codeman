@@ -34,6 +34,12 @@ export function registerMobileRoutes(
           enabledClis().map(async (e) => ({
             id: e.id,
             label: e.label,
+            // Keys in the existing admin-only SSE plan snapshot. Never infer a provider from a name.
+            planSource: e.capabilities.statusLineTelemetry
+              ? 'statusline'
+              : e.capabilities.transcript === 'codex-rollout'
+                ? 'codex'
+                : undefined,
             ...(await mobileModelInfo(e, claudeDefault)),
           }))
         ),
@@ -48,7 +54,10 @@ export function registerMobileRoutes(
     const session = findSessionOrFail(ctx, id, req);
     const muxName = !session.isAdopted && !session.remote ? session.muxName : undefined;
     const text = muxName ? (ctx.mux.capturePaneText?.(muxName) ?? null) : null;
-    return { success: true, data: { text: text ?? '', exited: !!session.paneExit } };
+    return {
+      success: true,
+      data: { text: text ?? '', exited: !!session.paneExit, contextReport: session.contextReport },
+    };
   });
 
   // The agent in the pane exited (remain-on-exit keeps the pane, and Codeman's attach client

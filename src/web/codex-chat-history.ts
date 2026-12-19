@@ -13,6 +13,7 @@ interface ChatMessage {
 interface CodexChatHistory {
   messages: ChatMessage[];
   tools: ChatToolCall[];
+  contextReport?: { tokens: number; windowSize: number };
 }
 const cache = new LRUMap<string, { signature: string; history: Promise<CodexChatHistory> }>({ maxSize: 8 });
 
@@ -36,6 +37,7 @@ export async function readCodexChatHistory(path: string): Promise<CodexChatHisto
 async function parseCodexChatHistory(path: string, size: number): Promise<CodexChatHistory> {
   const messages: Array<ChatMessage & { replay?: boolean; fallbackAssistant?: boolean }> = [];
   const eventUsers = new Map<string, number>();
+  let contextReport: CodexChatHistory['contextReport'];
   let sawAssistantResponse = false;
   const calls = new ChatToolLog();
   const stream = createReadStream(path, { end: size - 1 });
@@ -45,6 +47,16 @@ async function parseCodexChatHistory(path: string, size: number): Promise<CodexC
       let entry;
       try { entry = JSON.parse(line); } catch { continue; }
       const payload = entry?.payload;
+      // Only the latest request measures context. Lifetime usage includes previous turns.
+      if (entry?.type === 'compacted') contextReport = undefined;
+      if (entry?.type === 'event_msg' && payload?.type === 'token_count') {
+        const used = payload.info?.last_token_usage?.total_tokens;
+        const limit = payload.info?.model_context_window;
+        if (Number.isSafeInteger(used) && used >= 0 && Number.isSafeInteger(limit) && limit > 0) {
+          contextReport = { tokens: used, windowSize: limit };
+        }
+        continue;
+      }
       if (entry?.type === 'response_item') {
         const type = payload?.type;
         if (type === 'function_call' || type === 'custom_tool_call') {
@@ -89,5 +101,5 @@ async function parseCodexChatHistory(path: string, size: number): Promise<CodexC
     positions.push(result.length);
   }
   const tools = calls.result().map((call) => ({ ...call, at: positions[call.at] ?? 0 }));
-  return { messages: result, tools };
+  return { messages: result, tools, contextReport };
 }

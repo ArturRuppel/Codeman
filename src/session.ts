@@ -1869,6 +1869,10 @@ export class Session extends EventEmitter {
     this._autoOps.checkAutoClear();
   }
 
+  get contextReport(): Readonly<ContextReport> | undefined {
+    return this._contextReport ?? undefined;
+  }
+
   /** Prompt-cache keep-warm opt-in; undefined means the app-wide default applies. */
   get keepWarmEnabled(): boolean | undefined {
     return this._keepWarmEnabled;
@@ -2049,6 +2053,10 @@ export class Session extends EventEmitter {
   /** Allowed tools list (for 'allowedTools' mode) */
   get allowedTools(): string | undefined {
     return this._allowedTools;
+  }
+
+  get openCodeConfig(): OpenCodeConfig | undefined {
+    return this._openCodeConfig;
   }
 
   /** Codex CLI configuration for this session. */

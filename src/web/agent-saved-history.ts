@@ -19,6 +19,8 @@ export interface SavedAgentRequest {
    * session in the working directory.
    */
   live?: true;
+  liveSince?: number;
+  resumeId?: string;
 }
 export interface SavedMessage {
   role: 'user' | 'assistant';
@@ -212,8 +214,14 @@ export async function readSavedAgentHistory(query: SavedAgentRequest, home = hom
       if (query.live !== true) {
         return { conversations: (entries.all(location) as unknown as SavedRow[]).filter((r) => validSavedConversationId(store, r.id)) };
       }
-      const row = db.prepare('SELECT id FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 1').get(dir) as { id?: unknown } | undefined;
-      const liveId = typeof row?.id === 'string' ? row.id : '';
+      const row = db.prepare(
+        'SELECT id, time_updated AS updated FROM session WHERE directory = ? AND parent_id IS NULL ORDER BY time_updated DESC LIMIT 1'
+      ).get(dir) as Pick<SavedRow, 'id' | 'updated'> | undefined;
+      // Before the first prompt the newest row may belong to a previous pane.
+      // An explicit resume can still name an older conversation in this workspace.
+      const timestamp = Number(row?.updated);
+      const updated = Number.isFinite(timestamp) ? timestamp : Date.parse(String(row?.updated));
+      const liveId = query.liveSince === undefined || updated >= query.liveSince ? row?.id : query.resumeId;
       if (!liveId || !validSavedConversationId(store, liveId)) return { messages: [], tools: [] };
       selectedId = liveId;
     }

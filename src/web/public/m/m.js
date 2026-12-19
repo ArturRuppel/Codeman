@@ -37,6 +37,7 @@
     pending: [], // { sessionId, text, at, el }
     toolCache: new Map(),
     drafts: new Map(),
+    uploading: new Set(),
     clientId: `m-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`,
     seq: 0,
     sending: false,
@@ -211,6 +212,8 @@
     if (state.current && state.current !== id) state.drafts.set(state.current, $('input').value);
     state.current = id;
     state.chat = null;
+    state.contextReport = undefined;
+    chatRequest = screenRequest = null;
     state.menu = null;
     state.screenText = '';
     state.screenSig = '';
@@ -220,8 +223,8 @@
     $('app').classList.toggle('chatting', true);
     document.querySelector('.chat-pane').classList.toggle('has-chat', !!s);
     renderList();
-    if (!s) return;
     renderChatHeader();
+    if (!s) return;
     renderApproval();
     loadScreen();
     if (hasChat(s)) loadChat(true);
@@ -240,7 +243,68 @@
     renderList();
   }
 
+  const planSource = (s) => state.config.agents.find((a) => a.id === s?.mode)?.planSource;
+
+  function usageReadings() {
+    const s = state.sessions.get(state.current);
+    const source = planSource(s);
+    const plan = source === 'statusline' ? state.plan : source ? state.plan?.[source] : null;
+    const { tokens, windowSize } = (s && state.contextReport) || {};
+    const readings = [
+      { label: '5h plan', ...plan?.fiveHour },
+      { label: '7d plan', ...plan?.sevenDay },
+    ].filter(({ usedPercentage, resetAt }) => Number.isFinite(usedPercentage) && (!resetAt || resetAt > Date.now()));
+    if (Number.isSafeInteger(tokens) && tokens >= 0) {
+      const known = Number.isSafeInteger(windowSize) && windowSize > 0;
+      const used = tokens.toLocaleString();
+      readings.unshift({
+        label: 'Context',
+        value: known ? used + ' / ' + windowSize.toLocaleString() + ' tokens' : used + ' tokens',
+        usedPercentage: known ? (100 * tokens) / windowSize : null,
+      });
+    }
+    return readings;
+  }
+
+  function renderUsage() {
+    const bar = $('usage');
+    const readings = usageReadings();
+    const sig = JSON.stringify(readings);
+    if (bar.dataset.readings === sig) return;
+    bar.dataset.readings = sig;
+    bar.hidden = !readings.length;
+    bar.replaceChildren(
+      ...readings.map(({ label, value, usedPercentage }) => {
+        const pct = Math.round(Math.max(0, Math.min(100, usedPercentage)));
+        const item = el('span', value ? 'usage-item usage-context' : 'usage-item');
+        item.append(el('span', '', label), el('strong', '', value ?? pct + '%'));
+        if (usedPercentage === null) return item;
+        const track = el('span', 'usage-track');
+        const fill = el('i');
+        fill.style.width = pct + '%';
+        fill.style.background = pct >= 85 ? 'var(--danger)' : pct >= 60 ? 'var(--warn)' : 'var(--ok)';
+        track.append(fill);
+        item.append(track);
+        return item;
+      })
+    );
+  }
+
+  function showUsage() {
+    const rows = usageReadings().map(({ label, value, usedPercentage, resetAt }) => {
+      const row = el('p', '', label + ' · ' + (value ?? Math.round(usedPercentage) + '% used'));
+      if (resetAt) row.append(el('span', 'usage-reset', 'Resets ' + new Date(resetAt).toLocaleString()));
+      return row;
+    });
+    showSheet(
+      ...sheetHead('Usage', 'Context is per conversation. Plan limits are shared across the account.'),
+      ...rows,
+      sheetButton('Done', 'cancel', closeSheet)
+    );
+  }
+
   function renderChatHeader() {
+    renderUsage();
     const s = state.sessions.get(state.current);
     if (!s) {
       $('statusLine').hidden = true;
@@ -281,21 +345,24 @@
   }
   setInterval(() => state.current && renderStatus(), 1000);
 
-  let chatLoading = false;
-  let chatAgain = false;
+  let chatRequest = null;
   async function loadChat(first) {
     const id = state.current;
     const s = state.sessions.get(id);
     if (!s || !hasChat(s)) return;
-    if (chatLoading) {
-      chatAgain = true;
+    if (chatRequest) {
+      chatRequest.again = true;
       return;
     }
-    chatLoading = true;
+    const request = (chatRequest = {});
     try {
       const ctx = isPreview(s) ? 'chat-preview' : 'chat-history';
       const data = await api(`/api/sessions/${encodeURIComponent(id)}/last-response?context=${ctx}`);
-      if (state.current !== id) return;
+      if (state.current !== id || request !== chatRequest) return;
+      if (planSource(s) === 'codex' && data?.contextReport !== undefined) {
+        state.contextReport = data.contextReport;
+        renderUsage();
+      }
       const messages = Array.isArray(data?.messages) ? data.messages : [];
       const tools = Array.isArray(data?.tools) ? data.tools : [];
       const sig = `${messages.length}|${tools.length}|${messages.at(-1)?.text?.length || 0}|${tools.map((t) => t.status).join('')}`;
@@ -303,12 +370,12 @@
       state.chat = { sessionId: id, messages, tools, sig };
       renderThread(first);
     } catch (e) {
-      if (first) $('threadInner').replaceChildren(el('p', 'msg note', `Could not read the conversation: ${e.message}`));
+      if (first && state.current === id && request === chatRequest)
+        $('threadInner').replaceChildren(el('p', 'msg note', `Could not read the conversation: ${e.message}`));
     } finally {
-      chatLoading = false;
-      if (chatAgain) {
-        chatAgain = false;
-        loadChat(false);
+      if (request === chatRequest) {
+        chatRequest = null;
+        if (request.again) loadChat(false);
       }
     }
   }
@@ -721,16 +788,20 @@
     syncComposer();
   }
 
-  let screenBusy = false;
+  let screenRequest = null;
   async function loadScreen() {
     const id = state.current;
-    if (!id || screenBusy) return;
-    screenBusy = true;
+    if (!id || screenRequest) return;
+    const request = (screenRequest = {});
     try {
       const data = await api(`/api/mobile/sessions/${encodeURIComponent(id)}/screen`);
-      if (state.current !== id) return;
+      if (state.current !== id || request !== screenRequest) return;
       state.screenText = data?.text || '';
       const s = state.sessions.get(id);
+      if (planSource(s) === 'statusline') {
+        state.contextReport = data?.contextReport;
+      }
+      renderUsage();
       if (s && data?.exited && !s.paneExit) s.paneExit = { status: 0, at: Date.now() };
       if (s && !data?.exited && s.paneExit) s.paneExit = null;
       const menu = data?.exited ? null : parseMenu(state.screenText);
@@ -746,7 +817,7 @@
     } catch {
       /* keep the last reading */
     } finally {
-      screenBusy = false;
+      if (request === screenRequest) screenRequest = null;
     }
   }
 
@@ -775,15 +846,65 @@
     ta.disabled = !!block && !block.startsWith('Answer');
     ta.placeholder = block || `Message ${agentLabel(s?.mode)}`;
     $('composer').classList.toggle('disabled', !!block);
-    $('sendBtn').disabled = !!block || state.sending || !ta.value.trim();
+    $('sendBtn').disabled = !!block || state.sending || state.uploading.has(state.current) || !ta.value.trim();
+  }
+
+  async function pasteImages(ev) {
+    const id = state.current;
+    const ta = ev.currentTarget;
+    const data = ev.clipboardData;
+    if (!id || ta.disabled || !data) return;
+    const files = Array.from(data.files);
+    if (!files.length) {
+      for (const item of data.items || []) {
+        const file = item.kind === 'file' && item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (!files.length) return;
+    const uploader = { ...window.promptUploads, showToast: toast };
+    const images = uploader._admitPromptAttachments(files, {
+      imagesOnly: true,
+      textPasted: data.types.includes('text/plain'),
+    });
+    if (!images.length) return;
+    ev.preventDefault();
+    if (state.uploading.has(id)) {
+      toast('Wait for the current upload to finish, then paste again.');
+      return;
+    }
+
+    const { value, selectionStart, selectionEnd } = ta;
+    state.uploading.add(id);
+    syncComposer();
+    try {
+      const paths = await uploader._uploadAndInsertImages(images, { sessionId: id, insert: false });
+      if (!paths.length) return;
+      // Preserve edits made during the upload and never paste into a different chat.
+      const active = state.current === id;
+      const draft = active ? ta.value : state.drafts.get(id) || '';
+      const before = draft === value ? draft.slice(0, selectionStart) : draft;
+      const after = draft === value ? draft.slice(selectionEnd) : '';
+      const insert = (/\S$/.test(before) ? ' ' : '') + paths.join(' ') + (/^\s/.test(after) ? '' : ' ');
+      if (active) {
+        ta.setRangeText(insert, before.length, draft.length - after.length, 'end');
+        autosize();
+      } else {
+        state.drafts.set(id, before + insert + after);
+      }
+    } finally {
+      state.uploading.delete(id);
+      syncComposer();
+    }
   }
 
   async function send() {
     const id = state.current;
     const s = state.sessions.get(id);
     const ta = $('input');
-    let text = ta.value.replace(/\r\n?/g, '\n').trimEnd();
-    if (!text.trim() || state.sending) return;
+    const draft = ta.value;
+    const text = draft.replace(/\r\n?/g, '\n').trimEnd();
+    if (!text.trim() || state.sending || state.uploading.has(id)) return;
     const block = composeBlock(s);
     if (block) {
       toast(block);
@@ -791,7 +912,7 @@
     }
     await loadScreen();
     const late = composeBlock(state.sessions.get(id));
-    if (late || state.current !== id) {
+    if (late || state.current !== id || state.uploading.has(id) || ta.value !== draft || state.sending) {
       if (late) toast(late);
       return;
     }
@@ -1230,6 +1351,14 @@
         return {};
       }
     };
+    es.addEventListener('init', (e) => {
+      state.plan = parse(e).planUsage;
+      renderUsage();
+    });
+    es.addEventListener('session:statusTelemetry', (e) => {
+      state.plan = parse(e);
+      renderUsage();
+    });
     for (const name of ['session:created', 'session:deleted', 'session:exit', 'session:error', 'session:updated']) {
       es.addEventListener(name, () => refreshSessions());
     }
@@ -1273,6 +1402,11 @@
     const s = state.sessions.get(state.current);
     if (s && !document.hidden && (s.isWorking || isPreview(s))) loadChat(false);
   }, 2500);
+  // The final token count can land after the idle event, without a transcript update.
+  setInterval(() => {
+    const s = state.sessions.get(state.current);
+    if (!document.hidden && !exited(s) && !s.isWorking && planSource(s) === 'codex') loadChat(false);
+  }, 15000);
   setInterval(() => !document.hidden && renderList(), 30e3);
   setInterval(() => state.current && !document.hidden && loadScreen(), 2000);
   document.addEventListener('visibilitychange', () => {
@@ -1315,6 +1449,7 @@
     window.visualViewport?.addEventListener('scroll', fitViewport);
     fitViewport();
 
+    $('usage').addEventListener('click', showUsage);
     $('newBtn').addEventListener('click', openNew);
     $('newForm').addEventListener('submit', (ev) => {
       if (ev.submitter?.value === 'cancel') return;
@@ -1339,6 +1474,7 @@
     });
     $('stopBtn').addEventListener('click', stop);
     const ta = $('input');
+    ta.addEventListener('paste', pasteImages);
     ta.addEventListener('input', () => {
       autosize();
       syncComposer();

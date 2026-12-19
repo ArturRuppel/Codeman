@@ -885,7 +885,7 @@ const COMPOSER_PASTE_START = '\x1b[200~';
 const COMPOSER_PASTE_END = '\x1b[201~';
 
 // Accessory keys that act on the terminal and leave the keyboard up.
-const ACCESSORY_REFOCUS_ACTIONS = new Set(['scroll-up', 'scroll-down', 'arrow-left', 'arrow-right', 'tab', 'shift-tab', 'shift-left', 'shift-right', 'ctrl', 'ctrl-o', 'opt-enter', 'esc', 'effort-max', 'clear-input']);
+const ACCESSORY_REFOCUS_ACTIONS = new Set(['scroll-up', 'scroll-down', 'arrow-left', 'arrow-right', 'enter', 'tab', 'shift-tab', 'shift-left', 'shift-right', 'ctrl', 'ctrl-o', 'opt-enter', 'esc', 'effort-max', 'clear-input']);
 
 // Chat accessory keys (chat mode): they all keep the chat keyboard up, so no
 // press may move focus off the chat view's message box.
@@ -1064,7 +1064,10 @@ const KeyboardAccessoryBar = {
     // Create accessory bar element
     this.element = document.createElement('div');
     this.element.className = 'keyboard-accessory-bar';
-    this.element.innerHTML = this._simpleButtons;
+    // A floating iPad keyboard doesn't resize visualViewport. Keep terminal
+    // controls available across keyboard changes, rotation and Split View.
+    this._ipad = MobileDetection.isIOS?.() && !MobileDetection.isHandheldDevice();
+    this._renderKeys('simple');
     // The 🧠 key is opt-in (`readMyMindEnabled`, synced): it ships in both
     // templates but stays display:none until the bar carries the marker class.
     this.syncReadMyMind();
@@ -1107,6 +1110,8 @@ const KeyboardAccessoryBar = {
         if (view && view.input && !view.composer?.hidden) view.input.focus({ preventScroll: true });
       } else if (ACCESSORY_REFOCUS_ACTIONS.has(action) ||
           ((action === 'clear' || action === 'compact') && this._confirmAction)) {
+        // Navigation on a docked row must not summon the system keyboard.
+        if (this._ipad && action !== 'ctrl' && !app.terminal?.textarea?.matches(':focus')) return;
         if (typeof app !== 'undefined' && app.terminal) {
           app.terminal.focus();
         }
@@ -1175,12 +1180,34 @@ const KeyboardAccessoryBar = {
     // Reset before the rewrite: _setCtrl() styles the button it can find, and
     // the one holding the armed class is about to be replaced.
     this.clearCtrl();
-    this.element.innerHTML =
-      mode === 'shell' ? this._shellButtons : mode === 'extended' ? this._extendedButtons : mode === 'chat' ? this._chatButtons : this._simpleButtons;
-    // Marker for styles.css: a chat-mode bar stays visible over the chat view,
-    // where every other layout stays hidden.
+    this._renderKeys(mode);
     this.element.classList.toggle('chat-mode', mode === 'chat');
     this._syncComposerDraftIndicator();
+  },
+
+  _renderKeys(mode) {
+    this.element.innerHTML =
+      mode === 'shell' ? this._shellButtons : mode === 'extended' ? this._extendedButtons : mode === 'chat' ? this._chatButtons : this._simpleButtons;
+    if (!this._ipad) return;
+    this.element.classList.toggle('ipad-keys', mode !== 'chat');
+    if (mode === 'chat') return;
+
+    // Use the shell's navigation keys in every terminal. Keep mode-specific
+    // actions after them and reset horizontal scroll when changing layouts.
+    const keys = document.createElement('template');
+    keys.innerHTML = this._shellButtons;
+    const row = document.createDocumentFragment();
+    for (const action of ['esc', 'ctrl', 'tab', 'arrow-left', 'scroll-up', 'scroll-down', 'arrow-right']) {
+      const selector = '[data-action="' + action + '"]';
+      row.append(this.element.querySelector(selector) || keys.content.querySelector(selector));
+    }
+    const enter = document.createElement('button');
+    enter.className = 'accessory-btn';
+    enter.dataset.action = 'enter';
+    enter.textContent = 'Enter';
+    row.append(enter);
+    this.element.prepend(row);
+    this.element.scrollLeft = 0;
   },
 
   /** Show when the active session has a prompt parked in memory. The marker
@@ -1290,6 +1317,9 @@ const KeyboardAccessoryBar = {
         break;
       case 'esc':
         this.sendKey('\x1b');
+        break;
+      case 'enter':
+        app.sendEnterKey();
         break;
       case 'opt-enter':
         this.sendKey('\x1b\r');

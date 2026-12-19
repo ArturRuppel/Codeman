@@ -14446,6 +14446,56 @@ body.touch-device.cjk-input-visible .main {
   will-change: transform;
 }
 
+/* iPad terminal controls occupy their own row in the visual-viewport-sized
+   app. Narrow Split View uses the phone's fixed toolbar and padding instead. */
+body.touch-device:not(.chat-view-showing) .main:not(.tiles-active, .webview-active):not(:has(.welcome-overlay.visible)) ~ .keyboard-accessory-bar.ipad-keys {
+  display: flex;
+}
+@media (min-width: 600px) {
+  .touch-device .keyboard-accessory-bar.ipad-keys {
+    position: static;
+    flex: 0 0 50px;
+    padding: 4px max(10px, var(--safe-area-right)) 4px max(10px, var(--safe-area-left));
+    transform: none !important;
+    will-change: auto;
+  }
+  /* A docked input is part of the terminal column. Drop inline phone
+     offsets left by a resize from a narrow Split View. */
+  .touch-device .main:has(~ .ipad-keys) {
+    padding-bottom: 0 !important;
+  }
+  .touch-device .main:has(~ .ipad-keys) #cjkInput.cjk-input-visible {
+    position: static;
+    transform: none !important;
+  }
+  .touch-device .ipad-keys ~ .toolbar {
+    transform: none !important;
+  }
+}
+@media (max-width: 599px) {
+  body.touch-device:not(.keyboard-visible) .main:has(~ .ipad-keys):not(.tiles-active, .webview-active):not(:has(.welcome-overlay.visible)) {
+    margin-bottom: 44px;
+  }
+  body.touch-device:not(.keyboard-visible) .main:has(~ .ipad-keys) #cjkInput.cjk-input-visible {
+    bottom: calc(84px + var(--safe-area-bottom) + var(--chrome-overlap, 0px));
+  }
+  body.ios-device.safari-browser:not(.keyboard-visible) .keyboard-accessory-bar.ipad-keys {
+    bottom: calc(40px + var(--safe-area-bottom) + var(--chrome-overlap, 0px));
+  }
+}
+.keyboard-accessory-bar.ipad-keys .accessory-btn {
+  height: 100%;
+  min-width: 44px;
+  font-size: 14px;
+  border-radius: 9px;
+  touch-action: manipulation;
+}
+.keyboard-accessory-bar.ipad-keys [data-action="enter"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
 .accessory-btn {
   display: inline-flex;
   align-items: center;

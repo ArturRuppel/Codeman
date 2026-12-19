@@ -460,7 +460,9 @@ const KeyboardHandler = {
       // be lifted twice on a partial pan. The case sheet (#mobileCasePickerModal) is
       // inside .app too and takes the same lift.
       const appEl = document.querySelector('.app');
-      const pan = isSmallMedium ? Math.round(window.visualViewport.offsetTop || 0) : 0;
+      // The in-flow iPad terminal row follows the same visual viewport as the app.
+      const docked = !MobileDetection.isSmallScreen() && !!document.querySelector('.keyboard-accessory-bar.ipad-keys');
+      const pan = isSmallMedium || docked ? Math.round(window.visualViewport.offsetTop || 0) : 0;
       if (appEl) appEl.style.transform = pan > 0 ? `translateY(${pan}px)` : '';
       // The layout viewport's height, which position:fixed bottoms are measured from.
       // ⚠️ Not window.innerHeight alone: on the first keyboard open after focusing the
@@ -500,7 +502,7 @@ const KeyboardHandler = {
       } else if (keyboardHeight > 0) {
         // iPad: use direct bottom positioning (translateY unreliable —
         // iOS auto-scrolls the visual viewport, making keyboardOffset ≈ 0).
-        if (accessoryBar) {
+        if (accessoryBar && !docked) {
           accessoryBar.style.bottom = `${keyboardHeight}px`;
         }
         if (caseSheet) {

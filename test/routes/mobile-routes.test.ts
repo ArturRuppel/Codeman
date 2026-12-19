@@ -26,8 +26,10 @@ describe('mobile routes', () => {
   const restart = () => harness.app.inject({ method: 'POST', url: '/api/mobile/sessions/s1/restart' });
 
   it('shows the pane to its owner', async () => {
-    await setup('alice');
+    const session = await setup('alice');
     expect((await screen()).json().data).toEqual({ text: 'the screen', exited: false });
+    session.contextReport = { tokens: 0, windowSize: 200000 };
+    expect((await screen()).json().data.contextReport).toEqual({ tokens: 0, windowSize: 200000 });
   });
 
   it("hides another user's pane and refuses to restart it", async () => {

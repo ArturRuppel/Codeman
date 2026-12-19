@@ -227,6 +227,23 @@ describe('GET /api/sessions/:id/last-response (opencode)', () => {
     expect(body.data.savedHistory).toBe(true);
   });
 
+  it('ignores history older than a fresh pane but allows an explicit resume', async () => {
+    session.createdAt = Date.parse('2026-07-02T00:00:00Z');
+    buildOpenCodeStore(xdgDataHome, [
+      {
+        id: OC_ID_A,
+        directory: workdir,
+        timeUpdated: String(session.createdAt - 1000),
+        messages: [
+          { id: 'm1', role: 'user', timeCreated: '2026-07-01T00:00:00Z', parts: [{ id: 'p1', data: { type: 'text', text: 'old question' } }] },
+        ],
+      },
+    ]);
+    expect((await getLastResponse(session.id, 'chat-history')).body.data.messages).toEqual([]);
+    session.openCodeConfig = { continueSession: OC_ID_A };
+    expect((await getLastResponse(session.id, 'chat-history')).body.data.messages[0].text).toBe('old question');
+  });
+
   it('excludes subagent sessions (parent_id NOT NULL) from live resolution', async () => {
     buildOpenCodeStore(xdgDataHome, [
       {

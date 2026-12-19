@@ -151,6 +151,36 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     await harness.app.close();
   });
 
+  it('measures context from the latest request in the verified rollout, ignoring cumulative tokens', async () => {
+    const count = (tokens: number) => ({
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          model_context_window: 200000,
+          last_token_usage: { total_tokens: tokens },
+          total_token_usage: { total_tokens: 300000 },
+        },
+      },
+    });
+    writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
+      sessionMeta(workdir, 'codeman_' + session.id),
+      eventUserMsg('hi'),
+      count(120000),
+      count(50000),
+      { type: 'event_msg', payload: { type: 'token_count', info: null } },
+    ], BASE_MTIME);
+    const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
+    const read = async () => (await harness.app.inject({ method: 'GET', url })).json().data.contextReport;
+    expect(await read()).toEqual({ tokens: 50000, windowSize: 200000 });
+    writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
+      sessionMeta(workdir, 'codeman_' + session.id),
+      count(120000),
+      { type: 'compacted' },
+    ], BASE_MTIME + 1);
+    expect(await read()).toBeNull();
+  });
+
   it('interleaves verified Codex calls with deduplicated chat and serves details separately', async () => {
     writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
       sessionMeta(workdir, 'codeman_' + session.id),
@@ -175,7 +205,7 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     expect((await harness.app.inject({ method: 'GET', url: url + '&toolId=..%2Fsecret' })).statusCode).toBe(400);
   });
 
-  it('does not disclose Codex tool data based on a working directory match alone', async () => {
+  it('keeps a fresh chat empty until its own rollout appears in a previously used directory', async () => {
     writeRollout('rollout-fixture-' + UUID_A + '.jsonl', [
       sessionMeta(workdir, 'codex-tui'),
       { type: 'response_item', payload: { type: 'function_call', name: 'secret', call_id: 'call_other', arguments: 'not this pane' } },
@@ -183,9 +213,22 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     ], BASE_MTIME);
     const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
     const view = await harness.app.inject({ method: 'GET', url });
+    expect(view.json().data.messages).toEqual([]);
+    expect(view.body).not.toContain('legacy text');
+    session.createdAt = (BASE_MTIME + 1) * 1000;
+    session.lastSubmitAt = session.createdAt + 500;
+    writeHistory([{ session_id: UUID_A, ts: BASE_MTIME }]);
+    expect((await harness.app.inject({ method: 'GET', url })).json().data.messages).toEqual([]);
     expect(view.json().data.tools).toBeUndefined();
     const details = await harness.app.inject({ method: 'GET', url: url + '&toolId=call_other' });
     expect(details.json().data.tool).toBeNull();
+
+    writeRollout('rollout-fixture-' + UUID_B + '.jsonl', [
+      sessionMeta(workdir, 'codeman_' + session.id),
+      assistantMsg('new answer'),
+    ], BASE_MTIME + 1);
+    const fresh = await harness.app.inject({ method: 'GET', url });
+    expect(fresh.json().data.messages).toEqual([expect.objectContaining({ text: 'new answer' })]);
   });
 
   it('lists and opens explicitly selected saved Codex chats in the same workspace', async () => {
@@ -286,6 +329,9 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
 
     const { body } = await getLastResponse(session.id);
     expect(body.data.text).toBe('resumed answer');
+    const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
+    const chat = await harness.app.inject({ method: 'GET', url });
+    expect(chat.json().data.messages[0].text).toBe('resumed answer');
   });
 
   // ── Locator: history.jsonl pin ───────────────────────────────────────────
@@ -304,12 +350,25 @@ describe('GET /api/sessions/:id/last-response (codex)', () => {
     );
     writeRollout(
       `rollout-2026-06-30T12-00-00-${UUID_B}.jsonl`,
-      [sessionMeta('/original/launch/dir', 'codex_cli_rs'), assistantMsg('history answer')],
+      [
+        sessionMeta('/original/launch/dir', 'codex_cli_rs'),
+        assistantMsg('history answer'),
+        { type: 'event_msg', payload: { type: 'token_count', info: {
+          model_context_window: 260000, last_token_usage: { total_tokens: 43210 },
+        } } },
+        { type: 'response_item', payload: { type: 'function_call', name: 'read', call_id: 'private_call', arguments: 'private args' } },
+      ],
       BASE_MTIME
     );
 
     const { body } = await getLastResponse(session.id);
     expect(body.data.text).toBe('history answer');
+    const url = '/api/sessions/' + session.id + '/last-response?context=chat-history';
+    const chat = await harness.app.inject({ method: 'GET', url });
+    expect(chat.json().data.messages[0].text).toBe('history answer');
+    expect(chat.json().data.contextReport).toEqual({ tokens: 43210, windowSize: 260000 });
+    expect(chat.json().data.tools).toBeUndefined();
+    expect(chat.body).not.toContain('private args');
   });
 
   // ── Reader: dedup + filtering ────────────────────────────────────────────

@@ -19,6 +19,7 @@
     <script defer src="/vendor/marked.min.js"></script>
     <script defer src="/vendor/dompurify.min.js"></script>
     <script defer src="/sanitize-html.js"></script>
+    <script defer src="/image-input.js"></script>
     <script defer src="/m/m.js"></script>
   </head>
   <body>
@@ -67,6 +68,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6l6 6-6 6M12 18h8" /></svg>
           </a>
         </header>
+        <button type="button" class="usage" id="usage" aria-haspopup="dialog" hidden></button>
         <div class="thread" id="thread" tabindex="-1">
           <div class="thread-inner" id="threadInner"></div>
         </div>

@@ -11,7 +11,7 @@
  * @dependency panels-ui.js (provides showToast)
  */
 
-Object.assign(CodemanApp.prototype, {
+const imageInputMixin = {
 
   initImageInput() {
     // Phone toolbar Attach (index.html): the tap lands on the file INPUT, which
@@ -317,8 +317,11 @@ Object.assign(CodemanApp.prototype, {
    *  them a count of what was skipped while the rest still upload. A clipboard
    *  paste that also carries text passes `textPasted`: when none of its files is
    *  admitted the text is pasted instead, so that case stays quiet. */
-  _admitPromptAttachments(files, { textPasted = false } = {}) {
-    const admitted = files.filter((f) => this._promptAttachKind(f));
+  _admitPromptAttachments(files, { textPasted = false, imagesOnly = false } = {}) {
+    const admitted = files.filter((file) => {
+      const kind = this._promptAttachKind(file);
+      return imagesOnly ? kind === 'image' : !!kind;
+    });
     const skipped = files.length - admitted.length;
     if (skipped > 0 && admitted.length > 0) {
       this.showToast(`${skipped} file${skipped > 1 ? 's' : ''} skipped: unsupported type`, 'info');
@@ -498,4 +501,8 @@ Object.assign(CodemanApp.prototype, {
     }
   },
 
-});
+};
+
+// The standalone mobile chat uses the upload helpers without a terminal.
+if (typeof CodemanApp !== 'undefined') Object.assign(CodemanApp.prototype, imageInputMixin);
+else window.promptUploads = imageInputMixin;

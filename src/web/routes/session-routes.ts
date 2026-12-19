@@ -3177,15 +3177,21 @@ export function registerSessionRoutes(
     // response-viewer works for Codex panes too.
     if (getCli(session.mode)?.capabilities.transcript === 'codex-rollout') {
       if (chatHistory && !session.remote && !session.docker) {
-        const file = await findActiveCodexFile(session, false);
+        const file = await findActiveCodexFile(session, 'verified');
         if (file) {
           const parsed = await readCodexChatHistory(file).catch(() => null);
-          if (parsed) return chatHistoryResult(parsed.messages, parsed.tools, toolId);
+          if (parsed) {
+            const result = chatHistoryResult(parsed.messages, parsed.tools, toolId);
+            return toolId === undefined ? { ...result, contextReport: parsed.contextReport ?? null } : result;
+          }
         }
-        // Keep the legacy text-only behavior for older panes without an
-        // exact identity, but never expose tool data from a cwd guess.
+        // A TUI /resume can identify a thread through submit history alone.
+        // Never fill a fresh chat with another thread just because its cwd matches.
         if (toolId !== undefined) return { text: '', tool: null };
-        return await readCodexLastResponse(session, true);
+        const pinned = session.lastSubmitAt && await findActiveCodexFile(session, 'history');
+        const history = pinned ? await readCodexChatHistory(pinned).catch(() => null) : null;
+        // A time correlation is enough for messages and counts, never tool details.
+        return { text: '', timestamp: '', messages: history?.messages ?? [], contextReport: history?.contextReport ?? null };
       }
       return await readCodexLastResponse(session, context === 'full');
     }
@@ -3235,6 +3241,8 @@ export function registerSessionRoutes(
           workingDir: session.workingDir,
           toolId,
           live: true,
+          liveSince: session.createdAt,
+          resumeId: session.openCodeConfig?.continueSession,
         })) as { messages?: unknown[]; tools?: ChatToolCall[]; tool?: ChatToolCall | null } | null;
         if (toolId !== undefined) {
           return { text: '', tool: parsed?.tool ?? null };
@@ -3571,7 +3579,7 @@ export function registerSessionRoutes(
   // can't steal the attribution.
   const codexHistoryPinCache = new LRUMap<string, { submitAt: number; threadId: string }>({ maxSize: 1024 });
   async function resolveCodexThreadFromHistory(
-    session: { id: string; lastSubmitAt?: number },
+    session: { id: string; lastSubmitAt?: number; createdAt?: number },
     codexHome: string
   ): Promise<string | null> {
     const submitAt = session.lastSubmitAt || 0;
@@ -3603,6 +3611,9 @@ export function registerSessionRoutes(
         continue; // first tail line may be cut mid-JSON
       }
       if (!e.session_id || typeof e.ts !== 'number') continue;
+      // A quick first Enter can be close to the previous pane's last prompt.
+      // Keep the launch second because history timestamps have second precision.
+      if (session.createdAt && e.ts < Math.floor(session.createdAt / 1000)) continue;
       const tsMs = e.ts * 1000; // history timestamps are unix seconds
       const dist = Math.abs(tsMs - submitAt);
       if (dist > WINDOW_MS) continue;
@@ -3632,9 +3643,10 @@ export function registerSessionRoutes(
   async function findActiveCodexFile(session: {
     id: string;
     workingDir: string;
+    createdAt?: number;
     lastSubmitAt?: number;
     codexConfig?: { resumeSessionId?: string };
-  }, allowCwdFallback = true): Promise<string | null> {
+  }, lookup: 'verified' | 'history' | 'legacy'): Promise<string | null> {
     const codexHome = process.env.CODEX_HOME || join(process.env.HOME || '/tmp', '.codex');
     const sessionsDir = join(codexHome, 'sessions');
 
@@ -3662,10 +3674,12 @@ export function registerSessionRoutes(
     files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     const historyThreadId = await resolveCodexThreadFromHistory(session, codexHome);
-    if (historyThreadId && allowCwdFallback) {
+    if (historyThreadId && lookup !== 'verified') {
       const hit = files.find((f) => basename(f.path).endsWith(`-${historyThreadId}.jsonl`));
       if (hit) return hit.path;
     }
+
+    if (lookup === 'history') return null;
 
     const rawResumeId = session.codexConfig?.resumeSessionId;
     const resumeId =
@@ -3688,11 +3702,11 @@ export function registerSessionRoutes(
       const meta = await readCodexRolloutMetaCached(f.path, headBuf);
       if (!meta || meta.subagent) continue;
       if (meta.originator === originator) {
-        return !allowCwdFallback && historyThreadId && !basename(f.path).endsWith('-' + historyThreadId + '.jsonl')
+        return lookup === 'verified' && historyThreadId && !basename(f.path).endsWith('-' + historyThreadId + '.jsonl')
           ? null : f.path;
       }
       if (
-        allowCwdFallback &&
+        lookup === 'legacy' &&
         !cwdFallback &&
         !idMatch &&
         meta.cwd?.toLowerCase() === wantCwd &&
@@ -3703,7 +3717,7 @@ export function registerSessionRoutes(
       }
     }
 
-    if (!allowCwdFallback && idMatch) {
+    if (lookup === 'verified' && idMatch) {
       const match = await readCodexRolloutMetaCached(idMatch.path, headBuf);
       if (!match || match.subagent || (historyThreadId && historyThreadId !== resumeId)) return null;
     }
@@ -3755,7 +3769,7 @@ export function registerSessionRoutes(
   // response_item user rows duplicate those inputs mixed with the injections;
   // they are kept only as a fallback for old rollouts without event_msg rows.
   async function readCodexLastResponse(
-    session: { id: string; workingDir: string; codexConfig?: { resumeSessionId?: string } },
+    session: Pick<Session, 'id' | 'workingDir' | 'createdAt' | 'lastSubmitAt' | 'codexConfig'>,
     full: boolean
   ): Promise<{
     text: string;
@@ -3763,7 +3777,7 @@ export function registerSessionRoutes(
     messages?: Array<{ role: string; text: string; timestamp?: string }>;
   }> {
     const empty = full ? { text: '', timestamp: '', messages: [] } : { text: '', timestamp: '' };
-    const filePath = await findActiveCodexFile(session);
+    const filePath = await findActiveCodexFile(session, 'legacy');
     if (!filePath) return empty;
 
     let content: string;
