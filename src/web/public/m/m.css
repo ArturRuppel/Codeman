@@ -141,8 +141,10 @@ svg {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: calc(var(--bar-h) + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 8px 0 16px;
+  /* iOS blurs what a Home Screen app draws just under the status bar: start below that. */
+  --top: calc(env(safe-area-inset-top) + min(env(safe-area-inset-top), 18px));
+  min-height: calc(var(--bar-h) + var(--top));
+  padding: var(--top) 8px 0 16px;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
 }
