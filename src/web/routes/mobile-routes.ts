@@ -13,12 +13,32 @@
 import type { FastifyInstance } from 'fastify';
 import { listSlashCommands } from '../mobile-commands.js';
 import { ApiErrorCode, createErrorResponse } from '../../types.js';
-import { enabledClis, listClis } from '../../config/cli-registry/registry.js';
+import { enabledClis, listClis, getCli } from '../../config/cli-registry/registry.js';
 import { mobileModelInfo } from '../mobile-models.js';
 import { findSessionOrFail, persistAndBroadcastSession } from '../route-helpers.js';
 import type { ConfigPort, EventPort, InfraPort, SessionPort } from '../ports/index.js';
 
-const CHAT_TRANSCRIPTS = ['claude-jsonl', 'codex-rollout', 'opencode-sqlite'];
+const CHAT_TRANSCRIPTS = ['antigravity-jsonl', 'claude-jsonl', 'codex-rollout', 'opencode-sqlite'];
+
+/** The rows of a styled capture that are dim from end to end, as plain trimmed text. */
+export function dimLines(styled: string): string[] {
+  // eslint-disable-next-line no-control-regex
+  const dim = /^\s*\x1b\[2m([^\x1b]+)(?:\x1b\[(?:0|22)?m)?\s*$/;
+  return styled.split('\n').flatMap((row) => dim.exec(row)?.[1]?.trim() || []);
+}
+
+/** The `⚠` line under the last prompt on an agy screen, or ''. */
+export function turnWarning(screen: string): string {
+  const rows = screen.split('\n');
+  const prompt = rows.reduce((last, row, i) => (row.startsWith('> ') ? i : last), -1);
+  if (prompt < 0) return '';
+  return (
+    rows
+      .slice(prompt + 1)
+      .find((row) => row.startsWith('⚠ '))
+      ?.trim() ?? ''
+  );
+}
 
 export function registerMobileRoutes(
   app: FastifyInstance,
@@ -42,7 +62,9 @@ export function registerMobileRoutes(
               ? 'statusline'
               : e.capabilities.transcript === 'codex-rollout'
                 ? 'codex'
-                : undefined,
+                : e.capabilities.transcript === 'antigravity-jsonl'
+                  ? 'antigravity'
+                  : undefined,
             ...(await mobileModelInfo(e, claudeDefault)),
           }))
         ),
@@ -59,7 +81,19 @@ export function registerMobileRoutes(
     const text = muxName ? (ctx.mux.capturePaneText?.(muxName) ?? null) : null;
     return {
       success: true,
-      data: { text: text ?? '', exited: !!session.paneExit, contextReport: session.contextReport },
+      data: {
+        text: text ?? '',
+        exited: !!session.paneExit,
+        contextReport: session.contextReport,
+        ...(muxName && getCli(session.mode)?.capabilities.paneChatDialect === 'antigravity-tui'
+          ? {
+              // agy dims the description under a menu option; unstyled it reads as another option.
+              dimLines: dimLines(ctx.mux.capturePaneText?.(muxName, undefined, { styles: true }) ?? ''),
+              // A failed turn (quota, API error) is only drawn, never written to the transcript.
+              notice: turnWarning(text ?? ''),
+            }
+          : {}),
+      },
     };
   });
 

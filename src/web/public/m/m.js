@@ -253,7 +253,12 @@
   function usageReadings() {
     const s = state.sessions.get(state.current);
     const source = planSource(s);
-    const plan = source === 'statusline' ? state.plan : source ? state.plan?.[source] : null;
+    let plan = source === 'statusline' ? state.plan : source ? state.plan?.[source] : null;
+    // Antigravity meters its Gemini models apart from the Claude and GPT ones.
+    if (source === 'antigravity') {
+      const model = typeof s.displayModel === 'string' ? s.displayModel : s.displayModel?.model || '';
+      plan = /^(claude|gpt)/i.test(model) ? plan?.thirdParty : plan?.gemini;
+    }
     const { tokens, windowSize } = (s && state.contextReport) || {};
     const readings = [
       { label: '5h plan', ...plan?.fiveHour },
@@ -337,6 +342,12 @@
     const line = $('statusLine');
     const working = !!s?.isWorking;
     $('stopBtn').hidden = !working || isPreview(s);
+    const warning = !working && s && !exited(s) && state.notice?.sessionId === s.id ? state.notice.text : '';
+    if (warning) {
+      line.hidden = false;
+      line.replaceChildren(el('span', '', warning));
+      return;
+    }
     if (!s || (!working && !exited(s))) {
       line.hidden = true;
       return;
@@ -369,7 +380,8 @@
       const ctx = isPreview(s) ? 'chat-preview' : 'chat-history';
       const data = await api(`/api/sessions/${encodeURIComponent(id)}/last-response?context=${ctx}`);
       if (state.current !== id || request !== chatRequest) return;
-      if (planSource(s) === 'codex' && data?.contextReport !== undefined) {
+      // Read from the transcript (Codex, Antigravity); Claude's comes off the statusline.
+      if (planSource(s) !== 'statusline' && data?.contextReport !== undefined) {
         state.contextReport = data.contextReport;
         renderUsage();
       }
@@ -604,18 +616,30 @@
   // Found only with a key hint on screen, so Claude's own `❯` prompt is never taken for one.
   // Claude writes "Enter to confirm · Esc to cancel", Codex "enter select · esc back".
   const MENU_HINT =
-    /enter (to )?(confirm|select|continue)|esc (to )?(cancel|go back|back|exit)|↑\/?↓ to (navigate|select)|press enter/i;
+    /enter (to )?(confirm|select|continue)|esc (to )?(cancel|go back|back|exit|close)|↑\/?↓ to (navigate|select)|press enter/i;
   const SCROLL_MARK = /^\s*[↑↓]\s*$/; // a long menu's "more above/below" line
   const MARK = /^\s*[❯›▶>]\s+/;
+  const RULE = /^\s*[─━═]{8,}\s*$/; // a horizontal rule, never an option
 
-  function parseMenu(text) {
+  // agy's footer under its input box reads "esc to cancel" while it works:
+  // rule, `>` prompt (maybe wrapped), rule, then the hint. That is no menu.
+  function underComposer(tail, hintAt) {
+    if (!RULE.test(tail[hintAt - 1] || '')) return false;
+    for (let i = hintAt - 2; i >= Math.max(0, hintAt - 12); i--) {
+      if (RULE.test(tail[i])) return /^\s*>/.test(tail[i + 1] || '');
+    }
+    return false;
+  }
+
+  function parseMenu(text, dimLines) {
+    const dim = new Set(dimLines || []);
     const lines = String(text || '')
       .split('\n')
       .map((l) => l.replace(/\s+$/, ''));
     while (lines.length && !lines.at(-1)) lines.pop();
     const tail = lines.slice(-40);
     const hintAt = tail.findLastIndex((l) => MENU_HINT.test(l));
-    if (hintAt < 0) return null;
+    if (hintAt < 0 || underComposer(tail, hintAt)) return null;
     // The selected option: the last marked line above the hint.
     let sel = -1;
     for (let i = hintAt; i >= Math.max(0, hintAt - 25); i--) {
@@ -630,16 +654,17 @@
     if (sel >= 0) {
       let a = sel;
       let b = sel;
-      while (a > 0 && tail[a - 1].trim() && !MENU_HINT.test(tail[a - 1]) && !SCROLL_MARK.test(tail[a - 1])) a--;
-      while (b < hintAt - 1 && tail[b + 1].trim() && !MENU_HINT.test(tail[b + 1]) && !SCROLL_MARK.test(tail[b + 1]))
-        b++;
+      const edge = (l) => !l.trim() || MENU_HINT.test(l) || SCROLL_MARK.test(l) || RULE.test(l);
+      while (a > 0 && !edge(tail[a - 1])) a--;
+      while (b < hintAt - 1 && !edge(tail[b + 1])) b++;
       // A numbered menu: only numbered lines are options, the rest continue the one above.
       // Unnumbered (the trust dialog): every line is an option.
       const NUM = /^\d+[.)]\s/;
       const text = (i) => tail[i].replace(MARK, '').trim();
       const numbered = NUM.test(text(sel));
       for (let i = a; i <= b; i++) {
-        if (numbered && !NUM.test(text(i))) {
+        // Not a choice: a wrapped line of a numbered menu, or a dimmed description.
+        if (numbered ? !NUM.test(text(i)) : i !== sel && dim.has(text(i))) {
           if (options.length) options.at(-1).more = `${options.at(-1).more || ''} ${text(i)}`.trim();
           continue;
         }
@@ -819,7 +844,8 @@
       renderUsage();
       if (s && data?.exited && !s.paneExit) s.paneExit = { status: 0, at: Date.now() };
       if (s && !data?.exited && s.paneExit) s.paneExit = null;
-      const menu = data?.exited ? null : parseMenu(state.screenText);
+      state.notice = { sessionId: id, text: data?.notice || '' };
+      const menu = data?.exited ? null : parseMenu(state.screenText, data?.dimLines);
       state.menu = menu ? { ...menu, sessionId: id } : null;
       const sig = `${!!data?.exited}|${menu?.sig || ''}`;
       if (sig !== state.screenSig) {
@@ -1353,7 +1379,9 @@
     }
     const list = el('div', 'act-list');
     for (const m of info.models) {
-      const on = current.toLowerCase().includes(m.id.toLowerCase());
+      const now = current.toLowerCase();
+      // The running model may be reported by id or by name ("Claude Sonnet 5.5").
+      const on = now.includes(m.id.toLowerCase()) || (!!now && m.label.toLowerCase().startsWith(`${now} (`));
       list.append(
         sheetButton(m.label, on ? 'current' : '', async () => {
           try {
@@ -1490,7 +1518,8 @@
   // The final token count can land after the idle event, without a transcript update.
   setInterval(() => {
     const s = state.sessions.get(state.current);
-    if (!document.hidden && !exited(s) && !s.isWorking && planSource(s) === 'codex') loadChat(false);
+    const source = planSource(s);
+    if (!document.hidden && !exited(s) && !s.isWorking && source && source !== 'statusline') loadChat(false);
   }, 15000);
   setInterval(() => !document.hidden && renderList(), 30e3);
   setInterval(() => state.current && !document.hidden && loadScreen(), 2000);
@@ -1626,6 +1655,7 @@
   const COMMANDS = {
     claude: [MODE_KEY, { send: '/compact' }, { send: '/context' }, { send: '/clear', confirm: true }],
     codex: [MODE_KEY, { send: '/compact' }, { send: '/status' }, { send: '/diff' }, { send: '/new', confirm: true }],
+    antigravity: [{ send: '/compact' }, { send: '/diff' }, { send: '/rewind' }, { send: '/clear', confirm: true }],
     opencode: [
       { label: 'Switch agent: plan / build (Tab)', key: '\t' },
       { send: '/compact' },
@@ -1634,7 +1664,7 @@
       { send: '/new', confirm: true },
     ],
   };
-  const commandSet = (s) => COMMANDS[planSource(s) === 'codex' ? 'codex' : s?.mode] || null;
+  const commandSet = (s) => COMMANDS[planSource(s) === 'statusline' ? s?.mode : (planSource(s) ?? s?.mode)] || null;
 
   async function sendKeys(id, input, useMux) {
     await api(`/api/sessions/${encodeURIComponent(id)}/input`, { method: 'POST', body: { input, useMux } });

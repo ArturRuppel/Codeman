@@ -6,13 +6,17 @@
  * - Claude: the CLI's model aliases, which always name the latest model of each family.
  * - Codex (any mode whose env sets CODEX_HOME, else ~/.codex): `models_cache.json`, the list the
  *   Codex CLI itself shows in /model, without the entries it hides; the default from config.toml.
+ * - Antigravity: what `agy models` lists; the default from its settings.json.
  * - OpenCode: the providers' models in ~/.config/opencode/opencode.json, the default from `model`.
  * Other agents get no list, so the page shows no picker for them.
  */
 
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { resolveAntigravityDir } from '../utils/antigravity-cli-resolver.js';
 import type { CliEntry } from '../config/cli-registry/types.js';
 
 export interface MobileModel {
@@ -94,6 +98,40 @@ async function openCodeModels(): Promise<{ models: MobileModel[]; defaultLabel: 
   return { models, defaultLabel: typeof cfg?.model === 'string' ? cfg.model : '' };
 }
 
+const execFileAsync = promisify(execFile);
+const MODELS_TTL = 10 * 60_000;
+const agyLists = new Map<string, { at: number; models: Promise<MobileModel[]> }>();
+
+/** `agy models` prints `<id>\t<label>` rows; it asks the account, so the answer is kept a while. */
+function agyModelList(binary: string): Promise<MobileModel[]> {
+  const cached = agyLists.get(binary);
+  if (cached && Date.now() - cached.at < MODELS_TTL) return cached.models;
+  const models = execFileAsync(binary, ['models'], { timeout: 15_000 }).then(
+    ({ stdout }) =>
+      stdout.split('\n').flatMap((line) => {
+        const [id, label] = line.trim().split('\t');
+        return id && label && /^[\w.-]+$/.test(id) ? [{ id, label }] : [];
+      }),
+    () => {
+      agyLists.delete(binary);
+      return [];
+    }
+  );
+  agyLists.set(binary, { at: Date.now(), models });
+  return models;
+}
+
+async function antigravityModels(): Promise<{ models: MobileModel[]; defaultLabel: string }> {
+  const dir = resolveAntigravityDir();
+  const cfg = (await readJson(join(homedir(), '.gemini', 'antigravity-cli', 'settings.json'))) as {
+    model?: unknown;
+  } | null;
+  return {
+    models: dir ? await agyModelList(join(dir, 'agy')) : [],
+    defaultLabel: typeof cfg?.model === 'string' ? cfg.model : '',
+  };
+}
+
 /** The model Claude Code starts with when none is given: `model` in ~/.claude/settings.json. */
 async function claudeUserModel(): Promise<string> {
   const cfg = (await readJson(join(homedir(), '.claude', 'settings.json'))) as { model?: unknown } | null;
@@ -117,6 +155,9 @@ export async function mobileModelInfo(entry: CliEntry, claudeDefault?: string): 
 
   const createVia = { field: entry.launch.legacyConfigField ?? null, param: source.param ?? 'model' };
   const transcript = entry.capabilities.transcript;
+  if (transcript === 'antigravity-jsonl') {
+    return { ...(await antigravityModels()), createVia, switchVia: { kind: 'command', command: '/model' } };
+  }
   if (transcript === 'codex-rollout') {
     return { ...(await codexModels(entry)), createVia, switchVia: { kind: 'picker', command: '/model' } };
   }

@@ -221,7 +221,9 @@ import {
   findAntigravityHubs,
   readAntigravityPlanUsage,
   readAntigravityPlanUsageIfEnabled,
+  readAntigravityCliUsage,
 } from '../utils/antigravity-plan-usage.js';
+import { resolveAntigravityDir } from '../utils/antigravity-cli-resolver.js';
 import type { ScheduledRun } from './ports/index.js';
 import {
   registerAuthMiddleware,
@@ -2228,13 +2230,13 @@ export class WebServer extends EventEmitter {
     // promise complete history or safely submit into every state of the agent's TUI.
     const chatClis = listClis();
     const chatViewClis = chatClis
-      .filter((entry) => ['claude-jsonl', 'codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
+      .filter((entry) => ['antigravity-jsonl', 'claude-jsonl', 'codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
       .map((entry) => entry.id);
     // The preview fallback is a capability, not an id: a CLI whose chat mirrors the pane
     // behind a guarded composer (the registry's chatPreview) instead of reading a transcript.
     const chatPreviewClis = chatClis.filter((entry) => entry.capabilities.chatPreview === true).map((entry) => entry.id);
     const chatLocalOnlyClis = chatClis
-      .filter((entry) => ['codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
+      .filter((entry) => ['antigravity-jsonl', 'codex-rollout', 'opencode-sqlite'].includes(entry.capabilities.transcript))
       .map((entry) => entry.id);
     html = html.replace(
       '</head>',
@@ -3572,6 +3574,14 @@ export class WebServer extends EventEmitter {
         planUsageEnabled: readPlanUsageTelemetryEnabled,
         findHubs: () => findAntigravityHubs(),
         read: (hubs) => readAntigravityPlanUsage(hubs),
+        // No hub runs beside a plain terminal `agy`: ask the CLI, only while a session of it exists.
+        readCli: async () => {
+          const used = [...this.sessions.values()].some(
+            (s) => getCli(s.mode)?.capabilities.transcript === 'antigravity-jsonl'
+          );
+          const dir = used ? resolveAntigravityDir() : null;
+          return dir ? readAntigravityCliUsage(join(dir, 'agy')) : null;
+        },
       });
       const signature = usage
         ? JSON.stringify([

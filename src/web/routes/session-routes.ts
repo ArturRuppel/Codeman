@@ -235,6 +235,7 @@ import { appendClaudeCustomTitle } from '../../claude-session-title.js';
 import { UPLOADS_DIR } from '../paste-image-gc.js';
 import { ClaudeTranscriptReader } from '../claude-response-transcript.js';
 import { readCodexChatHistory } from '../codex-chat-history.js';
+import { findAntigravityTranscript, readAntigravityChatHistory } from '../antigravity-chat-history.js';
 import type { ChatToolCall } from '../chat-tool-history.js';
 import { validSavedConversationId, type SavedAgentRequest } from '../agent-saved-history.js';
 
@@ -3159,6 +3160,8 @@ export function registerSessionRoutes(
     };
   }
 
+  const antigravityTranscripts = new WeakMap<Session, string>();
+
   const lastResponseFor = async (session: Session, context?: string, toolId?: string) => {
     const chatHistory = context === 'chat-history';
     // ⚠️ An adopted session has no transcript Codeman can name. Every reader below pairs one by
@@ -3255,6 +3258,20 @@ export function registerSessionRoutes(
         // chat view already tolerates (it keeps what it has drawn), never an error.
       }
       return toolId !== undefined ? { text: '', tool: null } : { text: '', timestamp: '' };
+    }
+
+    // Antigravity names its open conversation itself (web/antigravity-chat-history.ts). Like the
+    // OpenCode store above, the files belong to the account running Codeman on this host.
+    if (chatHistory && getCli(session.mode)?.capabilities.transcript === 'antigravity-jsonl') {
+      const local = !session.isAdopted && !session.remote && !session.docker && !isMultiUserMode();
+      const panePid = local && session.muxName ? ctx.mux.getPaneProcessId?.(session.muxName) : null;
+      let path = panePid ? await findAntigravityTranscript(panePid) : null;
+      // An exited agent holds no lock; keep showing the conversation last seen in this session.
+      if (path === null) path = local ? (antigravityTranscripts.get(session) ?? '') : '';
+      else antigravityTranscripts.set(session, path);
+      const parsed = path ? await readAntigravityChatHistory(path).catch(() => null) : null;
+      const result = chatHistoryResult(parsed?.messages ?? [], parsed?.tools ?? [], toolId);
+      return toolId === undefined ? { ...result, contextReport: parsed?.contextReport ?? null } : result;
     }
 
     // OpenCode / Gemini / Antigravity / Pi render their own TUIs and write no

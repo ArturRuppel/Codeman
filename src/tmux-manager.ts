@@ -2986,6 +2986,10 @@ export class TmuxManager extends EventEmitter implements TerminalMultiplexer {
   /**
    * Get the PID of the process running in the tmux pane.
    */
+  getPaneProcessId(muxName: string): number | null {
+    return this.getPanePid(muxName);
+  }
+
   private getPanePid(muxName: string): number | null {
     if (IS_TEST_MODE) return 99999;
 

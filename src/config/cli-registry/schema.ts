@@ -330,7 +330,7 @@ const capabilitiesSchema = z
     external: z.boolean(),
     requiresMux: z.boolean(),
     hooks: z.enum(['none', 'always', 'supervised']),
-    transcript: z.enum(['claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'omp-jsonl', 'opencode-sqlite', 'none']),
+    transcript: z.enum(['antigravity-jsonl', 'claude-jsonl', 'codex-rollout', 'deepseek-zstd', 'omp-jsonl', 'opencode-sqlite', 'none']),
     altScreen: z.enum(['strip-full', 'strip-mux-only', 'strip-mux-and-mouse', 'preserve']),
     echo: echoSchema,
     wheelForward: z

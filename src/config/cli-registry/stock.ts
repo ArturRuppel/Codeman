@@ -1137,9 +1137,13 @@ const ANTIGRAVITY: CliEntry = {
     ...agentDefaults(),
     ...AGENTS_DIR_SKILL,
     altScreen: 'strip-mux-only',
-    // The chat view previews this CLI's pane behind a guarded pane composer: agy keeps
-    // no transcript Codeman can read, so the conversation comes off the screen.
-    chatPreview: true,
+    // The chat view reads the conversation the pane has open (web/antigravity-chat-history.ts).
+    transcript: 'antigravity-jsonl',
+    // The footer's right end names the model and effort: `Claude Sonnet 5.5 · medium`.
+    modelDetect: {
+      screenLine: String.raw`(?:^|\n|  )((?:Gemini|Claude|GPT)[\w. -]{0,40}) · (?:none|low|medium|high|xhigh|max) *(?:\n|$)`,
+      screenLines: 1,
+    },
     // The pane chrome dialect (guarded composer + preview parse) and the summaries
     // store (`~/.gemini/antigravity-cli`, agent-saved-history.ts) that browses an
     // Antigravity workspace's saved chats.

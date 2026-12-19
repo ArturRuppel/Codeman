@@ -269,7 +269,7 @@ describe('WebServer.renderIndexHtml', () => {
       const html = await render(server, solo);
       const match = html.match(/window\.__codemanChatViewModes=(\[[^\]]*\]);/);
       expect(match).not.toBeNull();
-      expect(JSON.parse(match![1])).toEqual(['claude', 'opencode', 'codex']);
+      expect(JSON.parse(match![1])).toEqual(['claude', 'opencode', 'codex', 'antigravity']);
     }
   });
 

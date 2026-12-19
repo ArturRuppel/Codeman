@@ -317,6 +317,9 @@ export interface TerminalMultiplexer extends EventEmitter {
   /** Get all tracked sessions */
   getSessions(): MuxSession[];
 
+  /** The process running in the session's pane now, or null when it cannot be read. */
+  getPaneProcessId?(muxName: string): number | null;
+
   /** Get a session by Codeman session ID */
   getSession(sessionId: string): MuxSession | undefined;
 

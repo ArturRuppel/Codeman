@@ -2,7 +2,7 @@
  * @fileoverview The user's own slash commands and skills, for the phone page's command sheet.
  *
  * Read from the folders each CLI documents: Claude's `.claude/commands` and `.claude/skills`
- * (project and home), OpenCode's `command(s)` folders. Names only; no file content is served.
+ * (project and home), Antigravity's skills folders, OpenCode's `command(s)` folders. Names only; no file content is served.
  *
  * @see web/routes/mobile-routes.ts
  */
@@ -61,12 +61,14 @@ export async function listSlashCommands(mode: string, workingDir: string, home =
           commandsIn(join(root, '.claude', 'commands')),
           skillsIn(join(root, '.claude', 'skills')),
         ])
-      : family === 'opencode-sqlite'
-        ? [join(workingDir, '.opencode'), join(home, '.config', 'opencode')].flatMap((root) => [
-            commandsIn(join(root, 'command')),
-            commandsIn(join(root, 'commands')),
-          ])
-        : [];
+      : family === 'antigravity-jsonl'
+        ? [skillsIn(join(workingDir, '.agents', 'skills')), skillsIn(join(home, '.gemini', 'config', 'skills'))]
+        : family === 'opencode-sqlite'
+          ? [join(workingDir, '.opencode'), join(home, '.config', 'opencode')].flatMap((root) => [
+              commandsIn(join(root, 'command')),
+              commandsIn(join(root, 'commands')),
+            ])
+          : [];
   const byName = new Map<string, SlashCommand>();
   // The project's entry comes first and wins over the home one.
   for (const c of (await Promise.all(lists)).flat()) {

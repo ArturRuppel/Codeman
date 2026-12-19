@@ -2,7 +2,7 @@
  * @fileoverview Antigravity's plan usage (the 5-hour and weekly limits of each model group), for the
  * header plan-usage chip.
  *
- * The `agy` CLI has no scriptable usage command, and the sign-in token it keeps on disk
+ * Older `agy` versions have no scriptable usage command, and the sign-in token it keeps on disk
  * (`~/.gemini/jetski-standalone-oauth-token`) is refreshed only in memory, so the copy on disk is
  * normally expired; renewing it would take Antigravity's own OAuth client credentials, which Codeman
  * does not carry. Instead this asks a RUNNING Antigravity language server, which holds a live
@@ -16,12 +16,16 @@
  * to 127.0.0.1 only (`redirect: 'error'`), and the hub's CSRF token is never logged, stored or broadcast.
  * How the hub gets the numbers it returns is up to Antigravity.
  *
+ * With no hub, newer CLIs (`agy usage`) print the same numbers as tab-separated rows.
+ *
  * @module utils/antigravity-plan-usage
  */
 
+import { execFile } from 'node:child_process';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { parseAntigravityQuotaSummary, type AntigravityPlanUsage } from '../usage-telemetry.js';
 
 export const ANTIGRAVITY_QUOTA_RPC_PATH = '/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary';
@@ -162,12 +166,43 @@ export async function readAntigravityPlanUsage(
   return null;
 }
 
+const USAGE_WINDOWS: Record<string, string> = { 'weekly limit remaining': 'weekly', 'five hour limit remaining': '5h' };
+
+/** `agy usage` rows: group, limit name, remaining percent (or `disabled`), reset time. */
+export function parseAntigravityUsageOutput(output: string): AntigravityPlanUsage | null {
+  const buckets = output.split('\n').flatMap((line) => {
+    const [group, name, remaining, resetTime] = line.split('\t');
+    const window = USAGE_WINDOWS[name?.trim().toLowerCase() ?? ''];
+    const percent = /^([\d.]+)%$/.exec(remaining?.trim() ?? '')?.[1];
+    if (!group || !window || percent === undefined) return [];
+    return [
+      {
+        displayName: group,
+        buckets: [{ window, remainingFraction: Number(percent) / 100, resetTime: resetTime?.trim() || undefined }],
+      },
+    ];
+  });
+  return buckets.length ? parseAntigravityQuotaSummary({ groups: buckets }) : null;
+}
+
+/** Ask the CLI itself; null when it is missing, too old to know `usage`, or signed out. */
+export async function readAntigravityCliUsage(binary: string): Promise<AntigravityPlanUsage | null> {
+  try {
+    const { stdout } = await promisify(execFile)(binary, ['usage'], { timeout: 15_000 });
+    return parseAntigravityUsageOutput(stdout);
+  } catch {
+    return null;
+  }
+}
+
 export interface AntigravityPlanUsageGates {
   /** `showPlanUsageLimits` as the server reads it (`readPlanUsageTelemetryEnabled()`: absent = on). */
   planUsageEnabled: () => Promise<boolean>;
   /** `findAntigravityHubs()`: a directory scan, nothing spawned. */
   findHubs: () => Promise<AntigravityHub[]>;
   read: (hubs: AntigravityHub[]) => Promise<AntigravityPlanUsage | null>;
+  /** `agy usage`, when no hub answers. */
+  readCli?: () => Promise<AntigravityPlanUsage | null>;
 }
 
 /**
@@ -179,6 +214,6 @@ export async function readAntigravityPlanUsageIfEnabled(
 ): Promise<AntigravityPlanUsage | null> {
   if (!(await gates.planUsageEnabled())) return null;
   const hubs = await gates.findHubs();
-  if (!hubs.length) return null;
-  return gates.read(hubs);
+  const usage = hubs.length ? await gates.read(hubs) : null;
+  return usage ?? (await gates.readCli?.()) ?? null;
 }
