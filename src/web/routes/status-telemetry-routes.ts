@@ -82,7 +82,9 @@ export function registerStatusTelemetryRoutes(
     // can post before the first API response) keeps the last report instead of wiping it.
     const status = reportsStatusLine ? parseSessionStatus(payload) : null;
     if (session && status?.inputTokens !== undefined) {
-      session.noteContextReport({ tokens: status.inputTokens, windowSize: status.contextWindowSize });
+      const report = { tokens: status.inputTokens, windowSize: status.contextWindowSize };
+      // Saved on change: an idle session reports again only when it next works.
+      if (session.noteContextReport(report)) ctx.persistSessionState(session);
     }
 
     // Prompt-cache state of the main conversation (Claude Code v2.1.251+): kept on the

@@ -1055,6 +1055,8 @@ export class Session extends EventEmitter {
       displayModel?: DisplayModel;
       /** The previous run's last prompt-cache report, restored so the readout is not blank (see `promptCache`). */
       promptCache?: PromptCacheStatus;
+      /** The previous run's last context size, restored like `promptCache`. */
+      contextReport?: ContextReport;
       /** This session was rebuilt from the tmux socket, so its metadata is a guess. */
       discoveredMuxSession?: boolean;
       /** Restored wall-clock ms of the pane's last output (recovery only; see `_wireActivityAt`). */
@@ -1258,6 +1260,7 @@ export class Session extends EventEmitter {
     // has passed renders as cold rather than stale-warm. Set directly, not via
     // setPromptCache, so recovery does not re-stamp a compaction it did not just observe.
     this._promptCache = config.promptCache ?? null;
+    this._contextReport = config.contextReport ?? null;
     // Never self-parent: a session pointing at itself would draw a zero-length
     // lineage arc under its own tab. Only reachable via the recovery path, where
     // both the id and the saved parent come from disk.
@@ -1863,10 +1866,12 @@ export class Session extends EventEmitter {
    * token paths above cannot do this: they only run when the counter moves, and the counter
    * does not see the cached context.
    */
-  noteContextReport(report: ContextReport): void {
+  noteContextReport(report: ContextReport): boolean {
+    const prev = this._contextReport;
     this._contextReport = report;
     this._autoOps.checkAutoCompact();
     this._autoOps.checkAutoClear();
+    return prev?.tokens !== report.tokens || prev?.windowSize !== report.windowSize;
   }
 
   get contextReport(): Readonly<ContextReport> | undefined {
@@ -2488,6 +2493,7 @@ export class Session extends EventEmitter {
       autoResumeAt: this._autoOps.autoResumeAt ?? undefined,
       promptCache: this._promptCache ?? undefined,
       contextWindowSize: this._contextReport?.windowSize,
+      contextReport: this._contextReport ?? undefined,
       statusLineExporter: this.statusLineExporter,
       keepWarmEnabled: this._keepWarmEnabled,
       keepWarm: this._keepWarm ?? undefined,

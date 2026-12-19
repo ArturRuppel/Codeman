@@ -4486,6 +4486,7 @@ export class WebServer extends EventEmitter {
       // Session Options readout would read "not reported yet" after every restart. The
       // readout is time-aware, so a value past its expiry shows as cold, not stale-warm.
       promptCache: savedState?.promptCache,
+      contextReport: savedState?.contextReport,
       // A record rebuilt from the socket has no provenance, so its
       // apparent locality is a guess (see `MuxSession.discovered`).
       discoveredMuxSession: muxSession.discovered,

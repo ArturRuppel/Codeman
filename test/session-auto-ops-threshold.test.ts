@@ -541,3 +541,14 @@ describe('the pane token parser under the raised cap', () => {
     vi.restoreAllMocks();
   });
 });
+
+describe('Session context report across a restart', () => {
+  it('is saved in the state and restored from it', () => {
+    const first = new Session({ id: 'context-restore', workingDir: '/tmp', mode: 'claude' });
+    expect(first.noteContextReport({ tokens: 90_000, windowSize: 200_000 })).toBe(true);
+    expect(first.noteContextReport({ tokens: 90_000, windowSize: 200_000 })).toBe(false);
+    const saved = first.toState().contextReport;
+    const second = new Session({ id: 'context-restore', workingDir: '/tmp', mode: 'claude', contextReport: saved });
+    expect(second.contextReport).toEqual({ tokens: 90_000, windowSize: 200_000 });
+  });
+});

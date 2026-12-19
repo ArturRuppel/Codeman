@@ -1061,6 +1061,8 @@ export interface SessionState {
   promptCache?: PromptCacheStatus;
   /** The model's context window in tokens from the last statusline report; absent until one arrives. */
   contextWindowSize?: number;
+  /** The last context size the statusline reported, restored on a restart so it does not go blank. */
+  contextReport?: { tokens: number; windowSize?: number };
   /** Why a cache report will or will not arrive (see `StatusLineExporter`); absent when unknown. */
   statusLineExporter?: StatusLineExporter;
   /** Prompt-cache keep-warm opt-in; absent = follow the app-wide `promptCacheKeepWarm` default. */
