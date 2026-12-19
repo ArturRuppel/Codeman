@@ -13,7 +13,7 @@ import { Session } from '../../src/session.js';
 import { safeRmHomeTree } from '../mocks/index.js';
 import { getDataDir } from '../../src/config/instance.js';
 import { SettingsUpdateSchema } from '../../src/web/schemas.js';
-import { getCli } from '../../src/config/cli-registry/registry.js';
+import { getCli, reloadCliRegistry } from '../../src/config/cli-registry/registry.js';
 import { STOCK_CLIS } from '../../src/config/cli-registry/stock.js';
 import type { CodexConfig } from '../../src/types.js';
 
@@ -77,6 +77,21 @@ describe('Codex launch defaults', () => {
       });
     });
   }
+
+  it('keeps the picked model for a custom Codex mode (its own CODEX_HOME)', async () => {
+    const clisPath = join(getDataDir(), 'clis.json');
+    const custom = { ...structuredClone(getCli('codex')!), id: 'codex-b', label: 'Codex B', stock: false };
+    await writeFile(clisPath, JSON.stringify({ version: 1, clis: { 'codex-b': custom } }), { mode: 0o600 });
+    reloadCliRegistry();
+    try {
+      expect(
+        await createdConfig('/api/sessions', { mode: 'codex-b', codexConfig: { model: 'gpt-other' } })
+      ).toMatchObject({ model: 'gpt-other' });
+    } finally {
+      await rm(clisPath, { force: true });
+      reloadCliRegistry();
+    }
+  });
 
   it('leaves empty defaults to Codex and ignores malformed persisted values', async () => {
     for (const settings of [

@@ -1445,7 +1445,9 @@ export function registerSessionRoutes(
       claudeMode: effectiveClaudeMode,
       allowedTools: claudeModeConfig.allowedTools,
       openCodeConfig: mode === 'opencode' ? launchBody.openCodeConfig : undefined,
-      codexConfig: mode === 'codex' ? gatedCodexConfig : undefined,
+      // By the registry, not the mode name: a custom Codex mode (codex-b, CODEX_HOME set) reads
+      // codexConfig too, and lost its model and effort when this compared the mode to 'codex'.
+      codexConfig: getCli(mode)?.launch.legacyConfigField === 'codexConfig' ? gatedCodexConfig : undefined,
       geminiConfig: mode === 'gemini' ? gatedGeminiConfig : undefined,
       antigravityConfig: mode === 'antigravity' ? gatedAntigravityConfig : undefined,
       piConfig: mode === 'pi' ? gatedPiConfig : undefined,
