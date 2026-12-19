@@ -412,10 +412,12 @@
     const now = Date.now();
     state.pending = state.pending.filter((p) => {
       if (p.sessionId !== sessionId) return true;
-      const seen = messages.some(
-        (m) =>
-          m.role === 'user' && Date.parse(m.timestamp || '') >= p.at - 5000 && normalize(m.text) === normalize(p.text)
-      );
+      const seen =
+        untimedCopies(messages, p.text) > p.before ||
+        messages.some(
+          (m) =>
+            m.role === 'user' && Date.parse(m.timestamp || '') >= p.at - 5000 && normalize(m.text) === normalize(p.text)
+        );
       return !seen && now - p.at < 120e3;
     });
     for (const p of state.pending)
@@ -430,6 +432,9 @@
     String(t || '')
       .replace(/\s+/g, ' ')
       .trim();
+  // OpenCode's history has no timestamps: there a sent message is one more copy than before.
+  const untimedCopies = (messages, text) =>
+    messages.filter((m) => m.role === 'user' && !m.timestamp && normalize(m.text) === normalize(text)).length;
 
   function renderMessage(m, pending) {
     const role = m.role === 'user' || m.role === 'assistant' ? m.role : 'note';
@@ -926,7 +931,8 @@
       return;
     }
     state.sending = true;
-    const pending = { sessionId: id, text, at: Date.now() };
+    const before = state.chat?.sessionId === id ? untimedCopies(state.chat.messages, text) : 0;
+    const pending = { sessionId: id, text, at: Date.now(), before };
     state.pending.push(pending);
     ta.value = '';
     state.drafts.delete(id);
